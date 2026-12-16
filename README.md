@@ -1,9 +1,9 @@
 # xhs-publish-browser
 
-**面向 AI Agent 的小红书图文发布与校验工具。** 通过独立 Chrome/Chromium 的 CDP 会话，将「上传图片 → 填写标题与正文 → 话题预检 → 页面回读 → 发布/编辑/删除」变成可审计的 CLI、MCP 与 Agent Skill 工作流。
+**不绑定模型或 AI 客户端的小红书图文发布与校验工具。** 通过独立 Chrome/Chromium 的 CDP 会话，将「上传图片 → 填写标题与正文 → 话题预检 → 页面回读 → 发布/编辑/删除」变成可审计的 CLI、MCP 与 Agent Skill 工作流。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![Node.js >= 22.12](https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-5B5BD6)](scripts/mcp-server.js)
 [![Agent Skill](https://img.shields.io/badge/Agent-Skill-111827)](SKILL.md)
 
@@ -12,7 +12,7 @@
 > [!IMPORTANT]
 > 本项目通过社区前端页面自动化操作创作平台，依赖页面结构并可能受平台改版、账号权限、出口网络或风控影响。默认执行 **dry-run（只填写、不发布）**；真实发布与删除都需要明确操作意图。Muse 云端独立 Chrome 登录目前受 IP 风控和沙箱限制，尚不能视为云端自动发布已可用。
 
-[文档导航](docs/README.md) · [快速开始](#快速开始) · [Agent 与 MCP](#agent-skill-与-mcp) · [兼容性](#兼容性) · [安全边界](#安全边界) · [参与贡献](CONTRIBUTING.md)
+[文档导航](docs/README.md) · [AI 工作台接入](#接入任何-ai-工作台) · [快速开始](#快速开始) · [Agent 与 MCP](#agent-skill-与-mcp-配置) · [兼容性](#兼容性) · [安全边界](#安全边界) · [参与贡献](CONTRIBUTING.md)
 
 ---
 
@@ -28,8 +28,22 @@
 | 是否读取日常浏览器数据 | 不读取；默认使用独立 profile `~/.workbuddy/xhs-profile` |
 | 会不会直接发布 | 默认不会；只有显式传入 `--publish` 才提交，删除另有一次性确认码与人工确认要求 |
 | 怎么避免填错内容 | 回读标题、正文、图片计数与话题，任何不一致都阻断自动提交 |
-| 能否接入 Agent | 提供 [SKILL.md](SKILL.md)、CLI 与 stdio MCP Server |
-| 是否跨客户端可用 | 本机 macOS 路径已验证；WorkBuddy、豆包、Antigravity、Muse 的验证范围与限制见[兼容性](#兼容性) |
+| 能否接入 Agent | 提供 CLI、stdio MCP Server 与 [SKILL.md](SKILL.md)，不绑定模型或客户端 |
+| 是否跨客户端可用 | 取决于宿主是否支持本地命令、MCP 或 Skill；WorkBuddy、豆包、Antigravity、Muse 的验证范围与限制见[兼容性](#兼容性) |
+
+## 接入任何 AI 工作台
+
+本项目不调用模型 API，也不绑定特定模型或客户端。只要宿主具备以下任一能力，就可以复用同一套发布校验规则与独立 Chrome 登录态。
+
+| 接入方式 | 宿主需要具备 | 典型宿主 / 场景 |
+|---|---|---|
+| **CLI** | 能执行本地命令并继承环境变量 | Codex、WorkBuddy、豆包工作、Antigravity，或基于 DeepSeek 等模型的本地 Agent Harness |
+| **MCP Server** | 能连接标准 stdio MCP | Claude Desktop、Claude Code、Cursor 等支持 MCP 的客户端 |
+| **Agent Skill** | 能加载 `SKILL.md` 并调用本地命令 | 支持 Skill 的 Agent 工作台，或直接按 Markdown 指令执行的 Agent |
+
+DeepSeek、Claude 等是模型或模型服务；WorkBuddy、Codex、Antigravity、Harness 等是运行 Agent 的宿主或客户端。**能否使用本项目取决于宿主能否执行本地命令、连接 stdio MCP 或加载 Skill，并访问运行独立 Chrome 的同一台机器。** 使用 DeepSeek 等模型的 Harness 只要提供其中任一接入能力，也可以调用本项目。
+
+> 以上名称仅用于说明典型兼容场景或已有环境记录，不代表官方合作、认证或品牌背书，也不表示每个客户端均已完成真实验收。实际能力、登录态与限制以[兼容性记录](docs/compatibility.md)为准；不同客户端不会自动共享浏览器登录态，建议为不同环境设置独立的 `XHS_PROFILE` 与 `XHS_PORT`。
 
 ## 核心能力
 
@@ -168,11 +182,11 @@ export XHS_PORT=9444
 
 共享默认 profile 时，平台自动保存的草稿可能被恢复到新页面。验证或接入新客户端时建议使用独立 `XHS_PROFILE` 与空闲端口，并在提交前核对当前账号和页面。详见 [主分支稳定性修复记录](docs/main-page-stability-fix.md)。
 
-## Agent Skill 与 MCP
+## Agent Skill 与 MCP 配置
 
 ### Agent Skill
 
-将 [SKILL.md](SKILL.md) 交给支持 Skill / 本地命令执行的 Agent。Skill 内已约定何时预览、何时发布、删除前如何要求用户确认，以及遇到风控、登录失效或未知提交结果时的处理方式。
+将 [SKILL.md](SKILL.md) 交给支持 Skill / 本地命令执行的 Agent。Skill 不依赖特定模型；DeepSeek、Claude 驱动的本地 Harness 只要能加载 Skill 并运行命令即可使用。Skill 内已约定何时预览、何时发布、删除前如何要求用户确认，以及遇到风控、登录失效或未知提交结果时的处理方式。
 
 ### MCP Server
 
@@ -196,6 +210,8 @@ npm run mcp
 ```
 
 MCP 暴露 `xhs_login_check`、`xhs_list_notes`、`xhs_probe_topics`、`xhs_publish_note`、`xhs_selftest`、`xhs_delete_note`。MCP 删除与 CLI 共用两步校验：首次调用返回预览和确认码，不会删除；客户端必须停下取得用户明确同意，再以相同目标和确认码调用。
+
+MCP 协议本身与模型、客户端品牌无关。Claude Desktop、Claude Code、Cursor 等 MCP 客户端可按各自配置方式启动该 stdio 命令；本项目提供标准入口与自动化测试，但不会把“协议兼容”写成“每个客户端均已逐项验收”。
 
 MCP 的浏览器运行环境由服务进程继承；需要在豆包或其他环境使用时，请同时设置其 `XHS_PROFILE` 与 `XHS_PORT`。
 
@@ -228,7 +244,9 @@ flowchart LR
 
 | 环境 | 已验证 | 未完成 / 限制 | 记录 |
 |---|---|---|---|
-| macOS 本地独立 Chrome（当前 `main` 稳定路径） | 登录检查、选择器/话题自检、精确话题、无同名话题回退、`--precheck-topics`、多轮 dry-run | 本次复验未执行真实发布；删除需单独逐篇授权 | [稳定性修复](docs/main-page-stability-fix.md) |
+| Codex / 本机 CLI Agent（macOS 独立 Chrome，当前 `main` 稳定路径） | 登录检查、选择器/话题自检、精确话题、无同名话题回退、`--precheck-topics`、多轮 dry-run | 本次复验未执行真实发布；删除需单独逐篇授权 | [稳定性修复](docs/main-page-stability-fix.md) |
+| Claude Desktop / Claude Code / Cursor 等 MCP 客户端 | 提供标准 stdio MCP、工具清单与初始化测试 | 未在仓库内逐一完成客户端侧真实验收；接入取决于客户端 MCP 配置和本地 Node/Chrome 环境 | [MCP 配置](#mcp-server) |
+| DeepSeek 等模型驱动的本地 Agent / Harness | 只要宿主提供本地命令、MCP 或 Skill 能力即可调用 | 本项目不依赖模型 API；未对具体 Harness 逐一验收 | [Agent Skill 与 MCP 配置](#agent-skill-与-mcp-配置) |
 | WorkBuddy 桌面端 | macOS 环境只读检查；登录/CDP 曾验证 | 共享 profile 曾恢复遗留草稿；WorkBuddy 运行环境当时拦截过 CLI 填表命令，需客户端侧复验 | [WorkBuddy 记录](docs/workbuddy-env-adaptation.md) |
 | 豆包工作环境 | 配置解析、环境诊断、共享登录态下的预览记录 | 独立 `~/.doubaowork/xhs-profile` 与 9444 首次登录未验证；旧记录中的公共问题需在最新 `main` 复验 | [豆包记录](docs/doubao-work-env-verify.md) |
 | Antigravity 本地 | 曾完成登录检查、预览、真实发布及管理页回查（较早基线） | 最新 `main` 的公开稳定性修复需在 Antigravity 侧重新执行一次干净 dry-run | [Antigravity 记录](docs/antigravity-p0-adapter.md) |
