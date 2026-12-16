@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 选择复用工作页时严格比较创作平台 URL `origin`，拒绝包含目标域名的伪造地址。
+
 ### Planned
 
 - 在最新 `main` 上复验 WorkBuddy、豆包、Antigravity 的清洁 profile 预览流程。

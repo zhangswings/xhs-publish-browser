@@ -232,3 +232,15 @@ test('MCP initialize 返回 package.json 中的版本号', async () => {
   assert.equal(reply.result.serverInfo.name, 'xhs-publish-browser');
   assert.equal(reply.result.serverInfo.version, require('../package.json').version);
 });
+
+test('创作页匹配只接受精确 origin，拒绝子串伪造 URL', () => {
+  assert.equal(Session.isCreatorPageUrl(Session.CREATOR), true);
+  assert.equal(Session.isCreatorPageUrl('https://creator.xiaohongshu.com/publish/update?id=1'), true);
+  for (const url of [
+    'https://creator.xiaohongshu.com.evil.example/publish',
+    'https://evil.example/?next=https://creator.xiaohongshu.com',
+    'https://creator.xiaohongshu.com@evil.example/publish',
+    'http://creator.xiaohongshu.com/publish',
+    'not a url',
+  ]) assert.equal(Session.isCreatorPageUrl(url), false, url);
+});
