@@ -1,0 +1,31 @@
+# Dependencies and local caches
+node_modules/
+.npm/
+.cache/
+
+# Test and coverage output
+coverage/
+.nyc_output/
+
+# Build / package artifacts
+*.tgz
+
+# Logs and screenshots produced by local verification
+*.log
+xhs-publish-check*.png
+*-after.png
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Editor / OS files
+.DS_Store
+.vscode/
+.idea/
+
+# Local debugging scripts (non-production entrypoints)
+*.mjs
+scripts/fill-only.js
+scripts/fresh.js

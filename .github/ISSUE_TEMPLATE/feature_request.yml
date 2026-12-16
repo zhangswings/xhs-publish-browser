@@ -1,0 +1,47 @@
+name: Feature request
+description: 提议新的能力、客户端适配或体验改进
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与问题
+      description: 谁在什么环境下遇到了什么问题？为什么现有功能不能解决？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 描述期望行为、输入输出和安全边界
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及领域
+      options:
+        - 发布 / 编辑流程
+        - 登录与浏览器启动
+        - 回读、校验与发布设置
+        - 删除
+        - MCP / Agent Skill
+        - 客户端环境适配
+        - 文档 / 开发体验
+    validations:
+      required: true
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: 边界确认
+      options:
+        - label: 该提议不依赖绕过平台风控、关闭证书校验、伪造指纹或批量滥用
+          required: true
+        - label: 我理解发布和删除必须保留明确授权、风险提示与结果不确定时停止的约束
+          required: true

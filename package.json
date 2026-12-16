@@ -1,0 +1,69 @@
+{
+  "name": "xhs-publish-browser",
+  "version": "1.3.0",
+  "description": "Agent-ready Xiaohongshu image/text publishing via independent Chrome CDP: dry-run preview, strict readback validation, MCP tools, and guarded two-step deletion.",
+  "type": "commonjs",
+  "main": "scripts/publish.js",
+  "bin": {
+    "xhs-publish-browser": "scripts/publish.js",
+    "xhs-publish-mcp": "scripts/mcp-server.js"
+  },
+  "files": [
+    "lib/",
+    "scripts/",
+    "references/",
+    "docs/",
+    "SKILL.md",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md",
+    "ROADMAP.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "test:p0": "node --test tests/p0.test.js",
+    "test:delete": "node --test tests/doubao-hardening.test.js",
+    "doctor": "node scripts/doctor.js",
+    "check:muse": "node scripts/muse-cloud-check.js",
+    "check:workbuddy": "node scripts/workbuddy-env-check.js",
+    "start:chrome": "./scripts/start-chrome.sh",
+    "login-check": "node scripts/publish.js --login-check --login-wait 0",
+    "selftest": "node scripts/selftest.js --topics",
+    "list": "node scripts/list.js 10",
+    "mcp": "node scripts/mcp-server.js",
+    "prepublishOnly": "npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhangswings/xhs-publish-browser.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zhangswings/xhs-publish-browser/issues"
+  },
+  "homepage": "https://github.com/zhangswings/xhs-publish-browser#readme",
+  "keywords": [
+    "xiaohongshu",
+    "xhs",
+    "rednote",
+    "小红书",
+    "publish",
+    "publishing",
+    "mcp",
+    "mcp-server",
+    "agent-skill",
+    "cdp",
+    "chrome-devtools-protocol",
+    "puppeteer",
+    "browser-automation",
+    "automation"
+  ],
+  "author": "zhangswings",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.2.0"
+  }
+}
