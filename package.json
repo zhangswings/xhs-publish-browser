@@ -1,6 +1,6 @@
 {
   "name": "xhs-publish-browser",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Agent-ready Xiaohongshu image/text publishing via independent Chrome CDP: dry-run preview, strict readback validation, MCP tools, and guarded two-step deletion.",
   "type": "commonjs",
   "main": "scripts/publish.js",
