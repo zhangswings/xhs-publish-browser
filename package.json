@@ -32,7 +32,8 @@
     "selftest": "node scripts/selftest.js --topics",
     "list": "node scripts/list.js 10",
     "mcp": "node scripts/mcp-server.js",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test",
+    "comments": "node scripts/read-comments.js"
   },
   "repository": {
     "type": "git",

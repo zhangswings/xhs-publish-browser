@@ -85,6 +85,7 @@ node scripts/publish.js --probe-topics "双子座流星雨,流星雨,观星" --i
 ```bash
 node scripts/list.js 10           # 列最近笔记，拿 noteId
 node scripts/selftest.js --image ./test.png --topics  # 用测试图检查选择器和话题浮层
+node scripts/read-comments.js --url "https://xhslink.com/o/xxxx" --out comments.json  # 只读抓笔记与评论（含楼中楼）
 ```
 
 **5. 删除笔记**
