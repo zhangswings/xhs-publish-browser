@@ -64,6 +64,7 @@ DeepSeek、Claude 等是模型或模型服务；WorkBuddy、Codex、Antigravity�
 | 话题探测 | `scripts/publish.js --probe-topics` | `xhs_probe_topics` | 必须显式提供测试图片或测试笔记 |
 | 自检 | `scripts/selftest.js` | `xhs_selftest` | 校验页面选择器与话题联想 |
 | 列出笔记 | `scripts/list.js` | `xhs_list_notes` | 只读，获取 `noteId` 或回查发布结果 |
+| 读取评论 | `scripts/read-comments.js` | — | 只读，抓笔记正文 + 评论 + 楼中楼（自动展开 / 滚动） |
 | 删除笔记 | `scripts/delete.js` | `xhs_delete_note` | 预览/一次性确认码两步流程 |
 | 环境诊断 | `scripts/doctor.js` 等 | — | 只读，不登录、不发布 |
 
@@ -155,6 +156,10 @@ node scripts/selftest.js --image ./test.png --topics
 
 # 删除预览（不会真正删除）
 node scripts/delete.js '<noteId>' --title '<完整标题>'
+
+# 只读抓取笔记与评论区（自动展开「展开 N 条回复」并滚动加载；支持 xhslink 短链）
+node scripts/read-comments.js --url "https://xhslink.com/o/xxxx" --out comments.json
+node scripts/read-comments.js --url "<笔记链接>" --limit 300 --shot page.png
 ```
 
 删除是**不可恢复操作**。预览只核对目标并返回 30 分钟有效的一次性确认码；必须向用户展示目标与风险并取得明确同意后，才能使用同一 `noteId`、标题和确认码执行第二步。完整规则见 [删除说明](docs/delete-notes.md)。
