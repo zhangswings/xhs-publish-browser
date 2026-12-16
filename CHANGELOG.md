@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- README 与兼容性文档突出“不绑定模型或 AI 客户端”的 CLI / MCP / Skill 通用接入方式，明确区分协议兼容、已有环境验证与未逐一验收的客户端，覆盖 Codex、WorkBuddy、豆包工作、Antigravity、Claude、Cursor、DeepSeek Harness 等使用场景。
+
 ### Planned
 
 - 在最新 `main` 上复验 WorkBuddy、豆包、Antigravity 的清洁 profile 预览流程。

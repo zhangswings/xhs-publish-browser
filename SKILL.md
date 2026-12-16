@@ -10,6 +10,8 @@ agent_created: true
 
 用独立 Chrome 的登录态直连小红书创作平台，完成「上传图片 → 填标题 → 填正文 → 加话题 → 自查 → 点发布 → 核验」。不依赖第三方 API Key，默认使用独立 profile `~/.workbuddy/xhs-profile`。
 
+本 Skill 不绑定模型或客户端：任何能加载 `SKILL.md`、执行本地命令或通过 stdio MCP 调用的 Agent 宿主都可以使用；能力取决于宿主能否访问同一台机器上的独立 Chrome。
+
 ## 何时使用
 
 - 有一组排好的图片 + 标题 + 正文，要求**直接发布**到小红书
@@ -20,7 +22,7 @@ agent_created: true
 
 不适用：视频笔记、多账号切换。
 
-> 亦提供零依赖 stdio MCP Server 入口 `scripts/mcp-server.js`（`npm run mcp`），供 Claude Desktop、Cursor 等 MCP 客户端挂载。项目总览与兼容性见 `README.md` 和 `docs/README.md`。
+> 亦提供零依赖 stdio MCP Server 入口 `scripts/mcp-server.js`（`npm run mcp`），供支持 stdio MCP 的客户端（如 Claude Desktop、Claude Code、Cursor）挂载。项目总览与兼容性见 `README.md` 和 `docs/README.md`。
 
 ## 前置（一次性）
 
