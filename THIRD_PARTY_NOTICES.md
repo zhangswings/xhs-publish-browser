@@ -4,7 +4,7 @@
 
 ## Direct runtime dependency
 
-| Package | Version in 1.3.0 | License |
+| Package | Version in 1.3.1 | License |
 |---|---|---|
 | `puppeteer-core` | 26.2.0 | Apache-2.0 |
 
@@ -12,7 +12,7 @@
 
 ## Transitive runtime packages
 
-The lockfile resolves transitive packages under compatible permissive licenses, including Apache-2.0, MIT, ISC and BSD-3-Clause. At the 1.3.0 dependency audit, the resolved set included:
+The lockfile resolves transitive packages under compatible permissive licenses, including Apache-2.0, MIT, ISC and BSD-3-Clause. At the 1.3.1 dependency audit, the resolved set included:
 
 - Apache-2.0: `@puppeteer/browsers`, `chromium-bidi`, `puppeteer-core`, `webdriver-bidi-protocol`
 - BSD-3-Clause: `devtools-protocol`
