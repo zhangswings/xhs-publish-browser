@@ -51,6 +51,7 @@ DeepSeek、Claude 等是模型或模型服务；WorkBuddy、Codex、Antigravity�
 - **编辑已发布笔记**：按 `noteId` 进入编辑页，只修改传入的标题、正文或话题。
 - **话题探测与预检**：只在平台联想候选中点击精确同名话题；没有同名项时保留纯文本并告警。
 - **发布前自查**：标题、正文、图片、话题或页面状态不符合请求时拒绝提交。
+- **评论读取与回复**：只读抓取笔记正文、评论与楼中楼；回复评论默认只预览，`--send` 才以当前登录账号提交，同线程已有同文案回复自动跳过，发送后回读确认。
 - **两步删除**：先核对唯一 `noteId`、完整标题和不可恢复提示，取消弹窗后返回一次性确认码；用户逐篇明确确认后才提交删除。
 - **结果可审计**：返回结构化 JSON；提交结果不确定时返回 `unknown`，不自动重复点击。
 - **环境诊断**：提供通用 `doctor`、Muse 云端适配检查与 WorkBuddy 本机只读检查。
@@ -65,6 +66,7 @@ DeepSeek、Claude 等是模型或模型服务；WorkBuddy、Codex、Antigravity�
 | 自检 | `scripts/selftest.js` | `xhs_selftest` | 校验页面选择器与话题联想 |
 | 列出笔记 | `scripts/list.js` | `xhs_list_notes` | 只读，获取 `noteId` 或回查发布结果 |
 | 读取评论 | `scripts/read-comments.js` | — | 只读，抓笔记正文 + 评论 + 楼中楼（自动展开 / 滚动） |
+| 回复评论 | `scripts/reply-comments.js` | — | 默认预览；`--send` 才提交；幂等跳过 + 回读确认 |
 | 删除笔记 | `scripts/delete.js` | `xhs_delete_note` | 预览/一次性确认码两步流程 |
 | 环境诊断 | `scripts/doctor.js` 等 | — | 只读，不登录、不发布 |
 
@@ -160,7 +162,14 @@ node scripts/delete.js '<noteId>' --title '<完整标题>'
 # 只读抓取笔记与评论区（自动展开「展开 N 条回复」并滚动加载；支持 xhslink 短链）
 node scripts/read-comments.js --url "https://xhslink.com/o/xxxx" --out comments.json
 node scripts/read-comments.js --url "<笔记链接>" --limit 300 --shot page.png
+
+# 回复评论：默认只定位并预览（不点「回复」、不输入、不发送）；核对目标与文案后加 --send
+node scripts/reply-comments.js --url "https://xhslink.com/o/xxxx" \
+  --comment-id <commentId> --author "<作者昵称>" --expect "<原文片段>" --content "回复内容"
+node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json --send --out reply-result.json --shots ./shots
 ```
+
+回复评论以当前独立 Chrome 已登录账号公开可见：默认只预览，`--send` 才提交；同线程已有同文案回复自动跳过（`--force` 强制再发）；只点一次「发送」，未回读到同线程回复时返回 `unverified` 且不自动重试。规则与验证范围见 [回复评论说明](docs/reply-comments.md)。
 
 删除是**不可恢复操作**。预览只核对目标并返回 30 分钟有效的一次性确认码；必须向用户展示目标与风险并取得明确同意后，才能使用同一 `noteId`、标题和确认码执行第二步。完整规则见 [删除说明](docs/delete-notes.md)。
 
@@ -267,6 +276,7 @@ Muse 验证中确认过平台出口 CA 会轮换：必须刷新隔离 NSS 库中
 - 平台是社区应用而非稳定 API；改版可能影响选择器、输入行为或话题联想，需要运行 `selftest` 并按 [排错手册](references/troubleshooting.md) 更新选择器。
 - 真实发布的最终可见性、审核结果与账号权限以创作平台为准；`accepted` 不等于审核通过或公开可见。
 - 删除两步流程已通过模拟与接口证据验证，但真实页面删除仍应只在指定的可丢弃测试笔记上、取得逐篇明确授权后验收。
+- 评论回复只针对指定的已有评论，不新建主评论、不点赞或删除；平台审核、折叠或接口延迟可能使新回复未即时回读（返回 `unverified`，需人工核对），且尚未做真实页面批量压测。
 - Muse 托管浏览器自动化路线尚未由本仓库实现；当前云端真实页面登录与发布未通过验收。
 
 ## 文档
@@ -277,6 +287,7 @@ Muse 验证中确认过平台出口 CA 会轮换：必须刷新隔离 NSS 库中
 | [SKILL.md](SKILL.md) | Agent 操作规则与参数速查 |
 | [架构说明](docs/architecture.md) | 模块职责、流程、状态和安全边界 |
 | [删除说明](docs/delete-notes.md) | 两步删除、风险提示、接口证据与验证边界 |
+| [回复评论说明](docs/reply-comments.md) | 评论回复的安全边界、选择器、回读判据与验证范围 |
 | [排错手册](references/troubleshooting.md) | 按 `stage` 定位常见错误 |
 | [路线图](ROADMAP.md) | 已完成事项、下一步与外部阻塞 |
 | [发布流程](RELEASING.md) | 版本、Tag、GitHub Release 与公开发布前检查 |

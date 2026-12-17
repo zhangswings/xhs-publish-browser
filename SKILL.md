@@ -1,6 +1,6 @@
 ---
 name: xhs-publish-browser
-description: 通过独立 Chrome 操作小红书创作平台。支持发布图文笔记、编辑已发布笔记、探测和预检话题，以及经风险告知与逐篇确认后永久删除笔记。不适用于视频、定时发布或只需发布页二维码的场景。
+description: 通过独立 Chrome 操作小红书创作平台。支持发布图文笔记、编辑已发布笔记、探测和预检话题、只读抓取评论区、经确认后代发评论回复，以及经风险告知与逐篇确认后永久删除笔记。不适用于视频、定时发布或只需发布页二维码的场景。
 agent_created: true
 ---
 
@@ -17,6 +17,7 @@ agent_created: true
 - 有一组排好的图片 + 标题 + 正文，要求**直接发布**到小红书
 - 要**修改已发布笔记**的标题/正文/话题（图片不动）
 - 要删除指定笔记时，先核对预览并提示永久删除风险，再等待用户单独确认
+- 要读取笔记评论区（只读），或以当前账号**回复指定评论**（先预览、再经用户明确同意后 `--send`）
 - 想知道某个话题词在平台上**到底存在吗、多少浏览量**
 - `xhs-note-publish`（扫码发布页）缺 `AICONDUCTOR_API_KEY` 时的兜底
 
@@ -86,6 +87,7 @@ node scripts/publish.js --probe-topics "双子座流星雨,流星雨,观星" --i
 node scripts/list.js 10           # 列最近笔记，拿 noteId
 node scripts/selftest.js --image ./test.png --topics  # 用测试图检查选择器和话题浮层
 node scripts/read-comments.js --url "https://xhslink.com/o/xxxx" --out comments.json  # 只读抓笔记与评论（含楼中楼）
+node scripts/reply-comments.js --url "https://xhslink.com/o/xxxx" --comment-id <id> --content "回复内容"  # 回复预览；加 --send 才发送
 ```
 
 **5. 删除笔记**
@@ -107,6 +109,40 @@ node scripts/delete.js '<noteId>' --title '完整标题' --confirm '<一次性�
 通过 MCP 调用时使用 `xhs_delete_note`：先只传 `noteId` 和 `title` 获取预览与 `confirmCode`，按上述要求停下并取得用户明确同意；再次调用时传入同一目标和 `confirmCode`。缺少确认码时只会预览并取消，不会删除。
 
 确认码在点击确定前失效。脚本通过创作平台页面操作，仅在观察到对应笔记的明确删除成功响应后返回 `deleted: true`。`stage: unknown` 或 `deleted: null` 表示结果未知，请人工核对笔记管理页，禁止自动重试。整合后的实现已通过模拟测试，真实页面删除验收仍需使用指定的可丢弃测试笔记完成。背景与实测边界见 `docs/delete-notes.md`。
+
+**6. 回复评论（默认预览，`--send` 才发送）**
+
+```bash
+# 预览：只定位目标评论并展示文案，不点「回复」、不输入、不发送
+node scripts/reply-comments.js --url "https://xhslink.com/o/xxxx" \
+  --comment-id <commentId> --author "<作者昵称>" --expect "<原文片段>" --content "回复内容"
+
+# 用户核对目标评论与文案并明确同意后，加 --send 发送
+node scripts/reply-comments.js --url "<笔记链接>" --comment-id <commentId> --content-file reply.txt --send
+
+# 批量：plan.json 为非空数组 [{ commentId?, author?, expect?, text }]
+node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json --send --out result.json --shots ./shots
+```
+
+回复会以当前独立 Chrome 已登录账号**公开可见**。必须先 dry-run 预览并向用户展示目标评论（作者 + 原文）与回复文案；用户明确同意后，再在同一浏览器、端口与 profile 中加 `--send` 执行，不批量代发未确认的评论。
+
+| 规则 | 说明 |
+|---|---|
+| 定位 | `commentId` 精确（评论 item 的 id 去掉 `comment-` 前缀），或 `author` + `expect` 原文片段；命中多条返回 `ambiguous` 并列出候选，不猜一条；同时给出时 `author`/`expect` 作为校验，不符返回 `mismatch` |
+| 幂等 | 目标所在线程已有去空白后完全同文案的回复时跳过（`status: already`）；`--force` 才强制再发（可能重复，需用户明确要求） |
+| 单次提交 | 只点一次「发送」，不自动重试；未回读到同线程回复时 `status: unverified`、退出码 4，让用户人工核对评论区，**不要直接重跑** |
+| 草稿 | 输入框已有内容时中止该条（`draft_present`），不清空、不覆盖；先人工处理 |
+| 结果字段 | `{ ok, dryRun, note, results[], stats }`；单条结果含 `status`、`comment`、`text`、`verified`（回读到的回复作者/时间/文案）或 `reason`/`candidates` |
+
+| 回复参数 | 说明 |
+|---|---|
+| `--comment-id` / `--author` / `--expect` | 目标评论定位与校验（单条模式至少给 `--comment-id`，或 `--author` + `--expect`） |
+| `--content` / `--content-file` | 回复文案；换行合并为空格，上限 1000 字 |
+| `--plan <file>` | 批量 plan JSON；不能与单条参数混用 |
+| `--send` | 真正提交；不加一律 dry-run |
+| `--force` | 忽略同文案幂等跳过 |
+| `--out` / `--shots` / `--shot` | 结果 JSON、每条截图目录、最后一条截图 |
+| `--gap` / `--verify-timeout` / `--no-reload-verify` | 条间停顿（默认 1800ms 起随机）、发送后回读超时（默认 9000ms）、关闭刷新复验 |
 
 ## 话题匹配规则
 
@@ -164,6 +200,10 @@ node scripts/delete.js '<noteId>' --title '完整标题' --confirm '<一次性�
 7. 编辑页的 `input[type=file]` 失效，加图必须走 `waitForFileChooser()`；图片只能追加到末尾；发布按钮命中点在容器**中心**（发布页是 `58.7%/48.9%`）。
 8. macOS 下正文全选用 **Meta+A**；标题框连 Meta+A 都无效，走 React 原生 setter + `input` 事件。
 9. 小红书图文**新建页在上传图片之后**才渲染标题框、正文编辑器和发布按钮，所以 `selftest.js` 不传 `--image` 时会把 editor / titleInput / publishButton 标成 `need-image` 而不是判失败。
+10. **评论区 DOM 与发布页完全不同**：回复输入框是 `p#content-textarea[contenteditable="true"]`，不是 `textarea`；点目标评论的 `.reply`（`div.reply.icon-container`）后它会被聚焦。直接赋值 `textContent` 不会触发页面状态，必须逐字符 `keyboard.type`（或 `keyboard.sendCharacter` 兜底）；中文走 `Input.insertText` 也可，但逐字更接近真人节奏。
+11. **「展开 N 条回复」是 `div.show-more`**，不在 `button` 里；只查 `button` 会永远漏掉楼中楼（实测只抓到 4 主评论 + 2 楼中楼，补上 `.show-more` 后为 4 + 5）。展开后要等渲染完成再读 `.comment-item-sub`。
+12. **评论为空时「发送」按钮禁用**：`.right-btn-area button.submit` 带 `disabled` + `gray`；必须回读输入框内容与文案一致且按钮解除禁用后再点，整次只点一次。文案先单行化——逐字输入换行会触发回车。
+13. **评论回复也要回读与幂等**：新回复显示在同线程的 `.comment-item-sub`（常排在最前，主评论的回复可能显示在旧回复上方）；回读在同线程内按去空白后完全一致匹配，未命中先轮询、再刷新复验，仍未命中返回 `unverified`，不自动重试。发送前若同线程已有同文案回复则跳过（`already`），避免重跑重复发送。
 
 ## 设计要点
 
@@ -177,3 +217,4 @@ node scripts/delete.js '<noteId>' --title '完整标题' --confirm '<一次性�
 | 话题回读 | 限定编辑器内查 `a[data-topic]`，读 JSON `name`；全局查会读出 A,B,A,B 交错 |
 | 成功判据 | 仅接受创作平台预期路径作为受理信号；结果不明时返回 unknown，不自动重复点击 |
 | 自查门禁 | 标题不符 / 长度超限 / 页面报错 / 正文过短 / 话题被改写 → 拒绝点发布 |
+| 评论回复 | 默认 dry-run；`commentId` 精确或 `author` + `expect`（多条即 `ambiguous`）；同线程同文案幂等跳过；逐字输入；发送后线程内回读，不自动重试 |
