@@ -4,8 +4,17 @@
 
 ## [Unreleased]
 
+### Planned
+
+- 在最新 `main` 上复验 WorkBuddy、豆包、Antigravity 的清洁 profile 预览流程。
+- 设计 Muse 支持的托管浏览器/连接器路线，或等待平台提供可用的独立浏览器登录与沙箱条件。
+- 研究可见范围、原创/AI 声明、定时发布的可回读校验；在可靠前保持门禁阻断。
+
+## [1.4.0] - 2026-12-17
+
 ### Added
 
+- 只读评论抓取 CLI `scripts/read-comments.js`：打开笔记链接（支持 xhslink 短链），自动展开「展开 N 条回复」并滚动加载，输出笔记正文与评论区（主评论 + 楼中楼，含作者、是否作者、时间、地区与赞数），支持 `--json`、`--out`、`--limit`、`--shot`；全程只读，不点赞、不回复、不发布。
 - 评论回复 CLI `scripts/reply-comments.js`：默认 dry-run 只定位并预览，`--send` 才以当前登录账号提交；支持单条与 `--plan` 批量、按 `commentId` 或 `author` + `expect` 定位（多条命中返回 `ambiguous`，不猜目标）、同线程同文案幂等跳过（`--force` 覆盖）、发送后回读同线程回复，未回读到返回 `unverified` 且不自动重试。
 - [回复评论说明](docs/reply-comments.md)：安全边界、评论区 DOM 与选择器、逐字输入与回读判据、2026-12-17 真实验证与本地 mock 覆盖范围；新增 10 项不依赖浏览器的参数与解析测试。
 
@@ -13,11 +22,14 @@
 
 - README 与兼容性文档突出“不绑定模型或 AI 客户端”的 CLI / MCP / Skill 通用接入方式，明确区分协议兼容、已有环境验证与未逐一验收的客户端，覆盖 Codex、WorkBuddy、豆包工作、Antigravity、Claude、Cursor、DeepSeek Harness 等使用场景。
 
-### Planned
+### Fixed
 
-- 在最新 `main` 上复验 WorkBuddy、豆包、Antigravity 的清洁 profile 预览流程。
-- 设计 Muse 支持的托管浏览器/连接器路线，或等待平台提供可用的独立浏览器登录与沙箱条件。
-- 研究可见范围、原创/AI 声明、定时发布的可回读校验；在可靠前保持门禁阻断。
+- 话题插入与探测改用真实按键输入（逐键 keydown/keypress），修复小红书话题联想浮层不弹出、导致话题预检与绑定失败的问题。
+
+### Known limitations
+
+- 评论读取与回复未提供 MCP 工具，仅 CLI 入口；评论回复尚未做真实页面批量压测，仅验证于指定笔记下的少量回复与本地 mock 页面。
+- 评论回复后若平台审核、折叠或接口延迟导致未能即时回读，返回 `unverified` 需人工核对评论区，不自动重试。
 
 ## [1.3.1] - 2026-12-16
 
