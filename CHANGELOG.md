@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- 评论回复 CLI `scripts/reply-comments.js`：默认 dry-run 只定位并预览，`--send` 才以当前登录账号提交；支持单条与 `--plan` 批量、按 `commentId` 或 `author` + `expect` 定位（多条命中返回 `ambiguous`，不猜目标）、同线程同文案幂等跳过（`--force` 覆盖）、发送后回读同线程回复，未回读到返回 `unverified` 且不自动重试。
+- [回复评论说明](docs/reply-comments.md)：安全边界、评论区 DOM 与选择器、逐字输入与回读判据、2026-12-17 真实验证与本地 mock 覆盖范围；新增 10 项不依赖浏览器的参数与解析测试。
+
 ### Changed
 
 - README 与兼容性文档突出“不绑定模型或 AI 客户端”的 CLI / MCP / Skill 通用接入方式，明确区分协议兼容、已有环境验证与未逐一验收的客户端，覆盖 Codex、WorkBuddy、豆包工作、Antigravity、Claude、Cursor、DeepSeek Harness 等使用场景。

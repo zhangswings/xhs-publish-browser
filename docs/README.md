@@ -9,6 +9,7 @@
 | [SKILL.md](../SKILL.md) | Agent 操作规则、命令、参数与输出字段 |
 | [排错手册](../references/troubleshooting.md) | 按错误阶段定位登录、浏览器、上传、填写与发布问题 |
 | [删除笔记](delete-notes.md) | 永久删除风险、两步确认、接口证据与操作限制 |
+| [回复评论](reply-comments.md) | 评论回复默认预览、幂等跳过、回读确认、选择器与验证范围 |
 | [兼容性记录](compatibility.md) | 各客户端实际验证范围与未完成项 |
 
 ## 开发者与维护者
