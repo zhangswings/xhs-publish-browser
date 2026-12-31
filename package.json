@@ -82,6 +82,6 @@
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "puppeteer-core": "^26.2.0"
+    "puppeteer-core": "^26.3.0"
   }
 }
