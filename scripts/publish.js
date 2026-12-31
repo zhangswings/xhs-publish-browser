@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * xhs-publish-browser — 通过本机 Chrome (CDP) 发布 / 修改小红书图文笔记。
+ * xhs-publish-browser — 通过本机 Chrome (CDP) 发布 / 修改小红书图文笔记或新建视频。
  *
  * 四种用法：
  *   1) 发布新笔记
@@ -32,6 +32,12 @@ const S = require('../lib/selectors');
 const H = require('../lib/humanize');
 const Session = require('../lib/session');
 const Flow = require('../lib/flow');
+const Settings = require('../lib/publish-settings');
+const Video = require('../lib/video');
+const Guard = require('../lib/editor-guard');
+const Resume = require('../lib/resume');
+const { checkIdentity } = require('../lib/identity');
+const { watchSubmission, verifyNote, validId } = require('../lib/verify-publish');
 const { resolveRuntime } = require('../lib/config');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -47,8 +53,8 @@ function parseArgs(argv) {
   }
   return a;
 }
-const valueOptions = new Set(['--title', '--content', '--content-file', '--images', '--topics', '--edit', '--probe-topics', '--port', '--profile', '--shot', '--login-wait', '--publish-click', '--pace', '--visibility', '--schedule']);
-const flagOptions = new Set(['--publish', '--precheck-topics', '--allow-extended', '--no-record', '--keep-open', '--login-check', '--original', '--ai-generated']);
+const valueOptions = new Set(['--video', '--title', '--content', '--content-file', '--images', '--topics', '--edit', '--probe-topics', '--port', '--profile', '--shot', '--login-wait', '--publish-click', '--pace', '--visibility', '--schedule', '--location', '--location-hint']);
+const flagOptions = new Set(['--restart-editor', '--unschedule', '--publish', '--precheck-topics', '--allow-extended', '--no-record', '--keep-open', '--login-check', '--original', '--ai-generated', '--tight-paragraphs', '--loose-paragraphs']);
 for (let i = 2; i < process.argv.length; i++) {
   if (process.argv[i].startsWith('--') && !valueOptions.has(process.argv[i]) && !flagOptions.has(process.argv[i])) {
     console.log(JSON.stringify({ ok: false, stage: 'arguments', error: `不支持的参数: ${process.argv[i]}` }));
@@ -84,8 +90,25 @@ if (args['probe-topics'] !== undefined && !(args.edit && args.edit !== true) && 
   process.exit(1);
 }
 
-let runtime;
+let runtime, video, schedule;
 try {
+  for (const option of ['video', 'schedule', 'visibility', 'edit', 'location', 'location-hint']) {
+    if (process.argv.slice(2).filter(x => x === '--' + option).length > 1 || (args[option] !== undefined && !args[option].trim()))
+      throw new Error('不能重复或留空：--' + option);
+  }
+  if (args.edit !== undefined && !validId(args.edit)) throw new Error('--edit 需要 24 位完整笔记 ID');
+  if (args.video && (args.images || args.edit || args['probe-topics'] || enabled('login-check') || args._.length))
+    throw new Error('--video 只支持单个本地文件，不能混用图文、编辑、探测或登录检查');
+  if (args['location-hint'] && !args.location) throw new Error('--location-hint 需要指定 --location');
+  if ((args.schedule || args.location || enabled('unschedule')) && (args['probe-topics'] || enabled('login-check')))
+    throw new Error('地点和定时参数不可与话题探测或登录检查混用');
+  if (enabled('unschedule') && (!args.edit || args.schedule || enabled('publish')))
+    throw new Error('--unschedule 仅用于编辑已定时笔记预览，不能与 --schedule 或 --publish 同时使用');
+  if (args['publish-click'] && (args.video || args.schedule || args.location || enabled('unschedule') || args.visibility || enabled('original') || enabled('ai-generated')))
+    throw new Error('视频或带设置的发布不能指定点击坐标');
+  video = args.video ? Video.videoFile(args.video) : null;
+  schedule = args.schedule ? Settings.parseSchedule(args.schedule.trim()) : '';
+
   runtime = resolveRuntime({ port: args.port, profile: args.profile });
 } catch (e) {
   console.log(JSON.stringify({ ok: false, stage: 'arguments', error: e.message }));
@@ -107,6 +130,7 @@ const OPT = {
   allowExtended: enabled('allow-extended'),
   record: !enabled('no-record'),
   publish: enabled('publish'),
+  restartEditor: enabled('restart-editor'),
   shot: args.shot || path.resolve('xhs-publish-check.png'),
   loginWait: args['login-wait'] === undefined ? 300 : Number(args['login-wait']),
   clickXY: (args['publish-click'] && args['publish-click'] !== true)
@@ -115,9 +139,14 @@ const OPT = {
   pace: args.pace === 'fast' ? false : true,
   loginCheck: enabled('login-check'),
   visibility: (args.visibility && args.visibility !== true) ? String(args.visibility).trim() : '',
-  schedule: (args.schedule && args.schedule !== true) ? String(args.schedule).trim() : '',
+  video, schedule,
+  unschedule:enabled('unschedule'),
+  location:args.location?.trim(),
+  locationHint:args['location-hint']?.trim(),
   original: enabled('original'),
   aiGenerated: enabled('ai-generated'),
+  tightParagraphs: enabled('tight-paragraphs'),
+  looseParagraphs: enabled('loose-paragraphs'),
 };
 
 if (args.images && args.images !== true) {
@@ -128,34 +157,68 @@ if (args.images && args.images !== true) {
   }
 }
 
-// 段落按空行切分（与正文文件约定一致）；段内单换行视为软换行 → 合并为空格。
-// 不合并的话 paste 注入会把每个 \n 再拆成一段，正文会凭空多出一堆空段。
-const PARAS = OPT.content.replace(/\r\n/g, '\n').split(/\n{2,}/)
-  .map(s => s.split('\n').map(l => l.trim()).filter(Boolean).join(' '))
-  .filter(s => s.trim());
+// Blank lines delimit paragraphs. Keep line breaks inside lists and stanzas.
+const PARAS = OPT.content.replace(/\r\n?/g, '\n').split(/\n{2,}/)
+  .map(s => s.trim()).filter(Boolean);
 
+let attempted = false;
+let job;
 function appendRecord(entry) {
   if (!OPT.record) return;
   try {
     fs.mkdirSync(path.dirname(runtime.recordFile), { recursive: true });
-    fs.appendFileSync(runtime.recordFile, JSON.stringify(entry) + '\n');
+    fs.appendFileSync(runtime.recordFile, JSON.stringify({...entry,profile:runtime.profile}) + '\n');
   } catch (_) { /* 记录失败不影响主流程 */ }
 }
 
+async function openEdit(page) {
+  await page.goto(`${Session.ORIGIN}/publish/update?id=${OPT.editId}&noteType=normal`,
+    { waitUntil: 'domcontentloaded' });
+  await sleep(6000);
+  await Guard.inspect(page, OPT.editId, { ready: true });
+  await Session.dismissOverlay(page);
+}
+
 async function main() {
-  if (OPT.schedule) Session.fail('settings', '定时发布的时区和页面回读尚未验证，请使用平台页面手动设置');
-  const { browser, page, started } = await Session.connect(OPT.loginCheck ? OPT : { ...OPT, freshPage: true });
+  let quality;
+  if (!OPT.loginCheck && !OPT.editId && !OPT.probeTopicsList.length) {
+    quality = await require('../lib/preflight').preflight(OPT, runtime);
+    if (quality.blockers.length) Session.fail('preflight', quality.blockers.join('；'), { quality, published:false });
+  }
+  job = Resume.editorJob(runtime, OPT);
+  const { browser, page, started } = await Session.connect({ ...OPT, freshPage: true, resumeToken:job?.saved?.token });
+  try {
+    await run(page, started, quality);
+  } finally {
+    if (!OPT.keepOpen && (!job?.saved || attempted)) await page.close().catch(() => {});
+    await browser.disconnect().catch(() => {});
+  }
+}
+
+async function run(page, started, quality) {
   if (OPT.loginCheck) {
     // Check in a separate tab: navigating the editor can discard an unsaved draft.
-    const checkPage = await browser.newPage();
-    const login = await Session.ensureLoggedIn(checkPage, OPT);
-    await checkPage.close();
-    console.log(JSON.stringify({ ok: true, login, started, profile: OPT.profile, port: OPT.port,
+    const login = await Session.ensureLoggedIn(page, OPT);
+    const identity = await checkIdentity(page, runtime, {required:true});
+    console.log(JSON.stringify({ ok: true, identity, login, started, profile: OPT.profile, port: OPT.port,
       profileNote: started === 'attached' ? '已连接现有浏览器；无法仅凭 profile 参数确认实际账号或配置目录' : undefined }));
-    if (!OPT.keepOpen) browser.disconnect();
     return;
   }
-  const login = await Session.ensureLoggedIn(page, OPT);
+  const resumed = job?.saved;
+  const login = resumed ? 'resumed' : await Session.ensureLoggedIn(page, OPT);
+
+  const identity = await checkIdentity(page, runtime, {
+    required: !!OPT.publish || !!job, expectedId: process.env.XHS_EXPECT_USER_ID || job?.userId || '',
+  });
+  if (job?.userId && job.userId !== identity.userId) Session.fail('selfcheck', '原稿所属账号不一致，未继续编辑');
+  if (OPT.publish && !OPT.editId && !OPT.video)
+    await require('../lib/preflight').assertNotPublished(runtime, identity.userId, OPT.title);
+  const baseline = OPT.publish && !OPT.editId && !OPT.schedule
+    ? await require('../lib/verify-publish').submissionBaseline(page.browser(), runtime, identity.userId) : null;
+  if (OPT.title?.trim() && baseline?.cards.some(c => c.title.trim() === OPT.title.trim()))
+    Session.fail('selfcheck', '当前账号近期已有同标题笔记，请先核对管理页，未重复提交');
+  if (resumed) await Resume.validate(job, page, await Guard.inspect(page, '', {ready:true}));
+  else if (!OPT.editId) await Guard.inspect(page, '', { beforeFill: true });
 
   // —— 模式 3：只探测话题 ——
   if (OPT.probeTopicsList.length) {
@@ -163,74 +226,96 @@ async function main() {
     // 所以探测要么走编辑页，要么先传一张图，否则一定拿不到编辑器。
     if (OPT.editId) {
       // 用户显式指定的测试笔记编辑页（只读探测，不保存）
-      await page.goto(`${Session.ORIGIN}/publish/update?id=${OPT.editId}&noteType=normal`,
-        { waitUntil: 'domcontentloaded' });
-      await sleep(6000);
-      await Session.dismissOverlay(page);
+      await openEdit(page);
     } else {
       // 用户显式提供的测试图片：新建页上传后探测
       await Session.switchToImageTab(page);
+      await Guard.inspect(page, '', { beforeFill: true });
       await Flow.uploadImages(page, OPT.images);
       await sleep(1500);
     }
     if (!(await Flow.pickEditorSel(page))) {
       Session.fail('topics', '当前页没有正文编辑器：新建页需先上传图片（加 --images）或改用 --edit <noteId> 在编辑页探测');
     }
+    const initial = await Guard.inspect(page, OPT.editId, { ready:true, beforeFill:true, imageCount:OPT.images.length });
     const probe = await Flow.probeTopics(page, OPT.probeTopicsList, OPT);
     await Session.dismissOverlay(page);
+    await Guard.inspect(page, OPT.editId, { previous:initial });
     await page.screenshot({ path: OPT.shot }).catch(() => {});
-    console.log(JSON.stringify({ ok: true, stage: 'probe', login, probe, screenshot: OPT.shot }, null, 1));
-    if (!OPT.keepOpen) { await page.close().catch(() => {}); browser.disconnect(); }
+    console.log(JSON.stringify({ ok: true, stage: 'probe', login, identity, probe, screenshot: OPT.shot }, null, 1));
     return;
   }
 
   let uploaded = 0;
   let imgCleanup = () => {};
   try {
-    if (OPT.editId) {
+    if (resumed?.count === OPT.images.length) {
+      uploaded = resumed.count;
+    } else if (OPT.editId) {
       // —— 模式 2：编辑已发布笔记 ——
-      await page.goto(`${Session.ORIGIN}/publish/update?id=${OPT.editId}&noteType=normal`,
-        { waitUntil: 'domcontentloaded' });
-      await sleep(6000);
-      await Session.dismissOverlay(page);
+      await openEdit(page);
+    } else if (OPT.video) {
+      uploaded = await Video.uploadVideo(page, OPT.video);
     } else {
       const resolved = await Flow.resolveImages(OPT.images);
       imgCleanup = resolved.cleanup;
-      await Session.switchToImageTab(page);
-      uploaded = await Flow.uploadImages(page, resolved.localPaths);
+      if (!resumed) await Session.switchToImageTab(page);
+      const offset = resumed?.count || 0;
+      await Guard.inspect(page, '', { beforeFill:true, imageCount:offset });
+      uploaded = await Flow.uploadImages(page, resolved.localPaths, {
+        offset,
+        onProgress:job ? async count => {
+          const current = await Guard.inspect(page, '', {beforeFill:true, imageCount:count});
+          await Resume.save(job, page, identity.userId, current, count);
+        } : undefined,
+      });
     }
   } finally {
     imgCleanup();
   }
 
-  // —— 可选：发布前预检话题 ——
-  let precheck = null;
-  if (OPT.precheckTopics && OPT.topics.length) {
-    precheck = await Flow.probeTopics(page, OPT.topics, OPT);
+  const initial = await Guard.inspect(page, OPT.editId, { ready:true, beforeFill:!resumed?.filled, imageCount:OPT.images.length });
+  let {precheck = null, titleCost, paras, topics, settings} = resumed?.filled || {};
+  if (!resumed?.filled) {
+    if (OPT.precheckTopics && OPT.topics.length) {
+      precheck = await Flow.probeTopics(page, OPT.topics, OPT);
+      await Guard.inspect(page, OPT.editId, { previous:initial });
+    }
+    titleCost = await Flow.fillTitle(page, OPT.title);
+    if (OPT.title) await Guard.inspect(page, OPT.editId, { previous:{ ...initial, title:OPT.title } });
+    paras = PARAS.length ? await Flow.fillBody(page, PARAS, OPT) : 0;
+    topics = await Flow.addTopics(page, OPT.topics, OPT);
+    if (job) await Resume.save(job, page, identity.userId, await Guard.inspect(page, ''), uploaded,
+      {filled:{titleCost, paras, topics, precheck}});
   }
 
-  const titleCost = await Flow.fillTitle(page, OPT.title);
-  const paras = PARAS.length ? await Flow.fillBody(page, PARAS, OPT) : 0;
-  const topics = await Flow.addTopics(page, OPT.topics, OPT);
-
-  const settings = {};
-  if (OPT.visibility) settings.visibility = await Flow.setVisibility(page, OPT.visibility);
-  if (OPT.original) settings.original = await Flow.setOriginal(page);
-  if (OPT.aiGenerated) settings.aiGenerated = await Flow.setAiGenerated(page);
-  if (OPT.schedule && !OPT.editId) settings.schedule = await Flow.setSchedule(page, OPT.schedule);
-
-  await Session.dismissOverlay(page);
-  const state = await Session.readState(page);
+  if (!settings) {
+    const location = OPT.location && await Flow.setLocation(page, OPT.location, OPT.locationHint);
+    settings = await Settings.applySettings(page, OPT, Flow.setVisibility);
+    if (location) settings.location = location;
+    if (OPT.locationHint) settings.locationHint = OPT.locationHint;
+  }
+  if (OPT.location && !settings.location) Session.fail('location', '缺少原稿地点，未提交');
+  if (!Object.keys(settings).length) await Session.dismissOverlay(page);
+  const state = await Guard.inspect(page, OPT.editId);
   await page.screenshot({ path: OPT.shot });
 
   const result = {
-    ok: true, mode: OPT.editId ? 'edit' : 'create', started, login, uploaded,
+    ok: true, mode: OPT.editId ? 'edit' : 'create', started, login, identity, quality, uploaded,
+    resumed:!!resumed, uploadedNow:uploaded - (resumed?.count || 0),
     paragraphs: paras, title: state.title, titleCost, bodyLength: state.bodyLength,
     topics: topics.inserted.length, topicsFailed: topics.failed,
     topicsRewritten: topics.rewritten, topicsRejected: topics.rejected,
     topicCount: state.topicCount, imageCounter: state.imageCounter,
     hasError: state.hasError, lengthError: state.lengthError,
-    screenshot: OPT.shot, published: false,
+    screenshot: OPT.shot, published: false, mediaType: OPT.video ? 'video' : 'image',
+    ...(settings.location ? {location:settings.location} : {}),
+    ...(OPT.schedule ? { publishAt: OPT.schedule, timeZone: 'Asia/Shanghai', scheduled: false } : {}),
+  };
+  if (OPT.editId) result.editDiff = {
+    noteId: OPT.editId, fields: Guard.changedFields(initial, state),
+    bodyLengthBefore: initial.bodyLength, bodyLengthAfter: state.bodyLength,
+    topicCountBefore: initial.topicCount, topicCountAfter: state.topicCount,
   };
   if (topics.skipped) result.topicSkipped = topics.skipped;
   if (topics.notes && topics.notes.length) result.topicNotes = topics.notes;
@@ -239,17 +324,22 @@ async function main() {
 
   // 自查不通过就绝不发布
   const problems = [];
-  if ((OPT.original && !settings.original) || (OPT.aiGenerated && !settings.aiGenerated)) problems.push('请求的内容声明未能设置');
-  if (OPT.publish && (OPT.visibility || OPT.original || OPT.aiGenerated || OPT.schedule)) problems.push('发布设置尚无法可靠回读，请预览后在页面核对并手动发布');
-  if (OPT.title && state.title !== OPT.title) problems.push('标题与请求不一致');
+  try {
+    if (OPT.video) result.videoReadback = await Video.verifyVideo(page, OPT.video);
+    result.settingsReadback = await Settings.checkSettings(page, settings);
+  } catch (e) { problems.push(e.message); }
+  if ((state.title || '') !== (OPT.title || initial.title || '')) problems.push('标题与请求不一致');
   if (state.lengthError) problems.push(`长度校验失败：${state.lengthError}`);
   if (state.hasError) problems.push('页面存在错误提示');
   if (PARAS.length && state.bodyLength < 10) problems.push('正文过短，疑似未填入');
-  if ((!OPT.editId || PARAS.length) && !Flow.verifyBodyReadback(PARAS, state.bodyText, topics)) problems.push('正文回读与请求不一致');
-  if (!OPT.editId && (!state.imageCounter || Number(state.imageCounter.split('/')[0]) !== OPT.images.length)) problems.push('图片数量无法核验或与请求不一致');
+  const expectedBody = OPT.editId && !PARAS.length ? [initial.bodyText] : PARAS;
+  if (!Flow.verifyBodyReadback(expectedBody, state.bodyText, topics, true)) problems.push('正文回读与请求不一致');
+  if (OPT.editId && initial.imageCounter !== state.imageCounter) problems.push('编辑时原笔记图片数量发生变化');
+  if (OPT.editId && !PARAS.length && !OPT.topics.length && initial.topicCount !== state.topicCount) problems.push('编辑时原笔记话题数量发生变化');
+  if (!OPT.editId && !OPT.video && (!state.imageCounter || Number(state.imageCounter.split('/')[0]) !== OPT.images.length)) problems.push('图片数量无法核验或与请求不一致');
   if (topics.skipped && OPT.topics.length) problems.push('请求的话题未插入');
   if (precheck && !precheck.restored && !PARAS.length) problems.push('话题预检后正文未恢复');
-  if (!OPT.editId && !uploaded) problems.push('没有上传任何图片');
+  if (!OPT.editId && !uploaded) problems.push('没有上传任何素材');
   // 话题被改成别的词必须拦下：发出去等于给别人品牌导流。
   // 注意 extended 也要拦：「流星雨」→「流星雨大灯」长度差只有 2，会被 classifyTopic 判成
   // 正常扩展（旧版就是这么放过去的，内容等于挂到了汽车大灯话题下）。
@@ -282,60 +372,118 @@ async function main() {
 
   if (problems.length) {
     result.ok = false;
+    result.submissionStatus = 'blocked';
     result.stage = 'selfcheck';
     result.error = problems.join('；');
     console.log(JSON.stringify(result));
-    if (!OPT.keepOpen) { await page.close().catch(() => {}); browser.disconnect(); }
-    process.exit(1);
-  }
-
-  if (!OPT.publish) {
-    result.needConfirm = '已填表但未发布。核对截图后加 --publish 再次运行；或手动点发布。';
-    console.log(JSON.stringify(result));
-    if (!OPT.keepOpen) { await page.close().catch(() => {}); browser.disconnect(); }
+    process.exitCode = 1;
     return;
   }
 
+  if (!OPT.publish) {
+    if (job) {
+      await Resume.validate(job, page, state);
+      Resume.saveSettings(job, settings);
+      result.resumeReady = true;
+    }
+    result.needConfirm = OPT.unschedule
+      ? '已关闭定时发布开关（仅预览，未提交）。取消定时后提交可能立即公开发布，请在页面核对按钮文案后手动操作。'
+      : result.settingsReadback?.scheduleButtonReady === false
+        ? '未识别到专用定时按钮，禁止自动提交，请在页面核对定时设置。'
+        : '已填表但未发布。核对截图后加 --publish 再次运行；或手动点发布。';
+    console.log(JSON.stringify(result));
+    return;
+  }
+
+  if (OPT.unschedule) Session.fail('selfcheck', '取消定时仅支持预览，禁止自动提交，请在页面手动核对并操作');
+
+  let startedAt;
   await H.delay('before_submit');
-  result.clickAt = await Flow.clickPublish(page, OPT);
+  const beforeClick = async () => {
+    try {
+      await checkIdentity(page, runtime, { required:true, expectedId:identity.userId });
+      const current = await Guard.inspect(page, OPT.editId, { previous:state });
+      if (job && (resumed || job.saved.hash)) await Resume.validate(job, page, current);
+      if (current.hasError || current.lengthError) throw new Error('提交前发现页面校验错误，已停止');
+    } catch (e) {
+      e.stage = 'selfcheck';
+      throw e;
+    }
+    if (OPT.video) await Video.verifyVideo(page, OPT.video);
+    await Settings.checkSettings(page, settings);
+    startedAt = new Date().toISOString();
+    Resume.markAttempt(job);
+    attempted = true;
+    if (OPT.schedule) await Settings.checkSettings(page, settings, true);
+  };
+  const stopWatching = OPT.editId ? async () => OPT.editId : watchSubmission(page);
+  try {
+    if (OPT.schedule) {
+      // 只有专用路径能提交定时发布。普通发布按钮与自定义点击坐标都不可用。
+      await beforeClick();
+    } else {
+      result.clickAt = await Flow.clickPublish(page, OPT, 0, beforeClick);
+    }
+  } catch (e) {
+    await stopWatching();
+    result.ok = false;
+    result.stage = e.stage || 'publish';
+    if (e.details) result.details = e.details;
+    result.submissionStatus = attempted ? 'unknown' : 'blocked';
+    result.error = e.message + (result.submissionStatus === 'unknown' ? '；请核对管理页，勿直接重试' : '');
+    console.log(JSON.stringify(result));
+    process.exitCode = 1;
+    return;
+  }
   const pub = await Flow.waitPublished(page, 45000, OPT.editId ? 'edit' : 'create');
+  if (OPT.schedule) {
+    result.scheduled = pub.published && await page.evaluate(expected => {
+      const text = document.body.innerText;
+      return /定时发布成功|已设置定时发布|将于/.test(text) && text.includes(expected);
+    }, OPT.schedule).catch(() => false);
+    pub.status = result.scheduled ? 'scheduled' : 'unknown';
+    pub.published = false;
+  }
   result.submissionStatus = pub.status;
   result.urlAfter = pub.url;
   result.published = pub.published;
 
   await page.screenshot({ path: OPT.shot.replace(/\.png$/, '-after.png') }).catch(() => {});
-  if (!pub.published) {
+  const noteId = await stopWatching();
+  result.noteId = noteId;
+  // 即使跳转结果未知也仅回查，不凭同名卡片反推新笔记 ID 或再次提交。
+  result.verification = await verifyNote(page.browser(), {
+    noteId, title:state.title.trim() || undefined, baseline:pub.published ? baseline : null,
+    runtime, userId:identity.userId, startedAt,
+  });
+  if (result.verification.found && result.verification.noteId) result.noteId = result.verification.noteId;
+  if (!result.noteId) {
+    result.noteCandidates = result.verification.candidates || [];
+    result.noteLookup = result.noteCandidates.length ? 'candidate_only' : 'not_found';
+  }
+  if (!pub.published && !result.scheduled) {
     result.ok = false;
     result.stage = 'publish';
     result.error = '提交结果不确定；请先检查笔记管理页，勿直接重试';
     console.log(JSON.stringify(result));
-    if (!OPT.keepOpen) { await page.close().catch(() => {}); browser.disconnect(); }
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
-  // 回填 noteId：新建发布后跳的是 /publish/success，URL 里没有 id，需要去笔记管理页核对标题后取 noteId
-  let noteId = OPT.editId || '';
-  if (!noteId && OPT.record) {
-    try {
-      await page.goto(`${Session.ORIGIN}/new/note-manager`, { waitUntil: 'domcontentloaded' });
-      await sleep(4000);
-      const cards = await Session.listNotes(page, 5);
-      const targetTitle = String(state.title || '').trim();
-      const matches = targetTitle ? cards.filter(c => c.title === targetTitle) : [];
-      result.noteLookup = matches.length ? 'candidate_only' : 'not_found';
-      result.noteCandidates = matches.map(c => ({ noteId: c.noteId, title: c.title }));
-      // A same-title card may predate this submission. Never assign it as the new note.
-      noteId = '';
-    } catch (_) {}
-  }
-  result.noteId = noteId;
   appendRecord({
-    ts: new Date().toISOString(), mode: result.mode, noteId, title: state.title,
+    ts: new Date().toISOString(), mode: result.mode, noteId:result.noteId, title: state.title,
+    userId:identity.userId, startedAt, location:settings.location,
     bodyLength: state.bodyLength, topics: topics.inserted, url: pub.url,
+    verificationStatus: result.verification.status, mediaType: result.mediaType, publishAt: result.publishAt, submissionStatus: result.submissionStatus,
   });
 
   console.log(JSON.stringify(result));
-  if (!OPT.keepOpen) { await page.close().catch(() => {}); browser.disconnect(); }
 }
 
-main().catch(e => Session.fail(e.stage || 'runtime', e.message));
+Session.useExceptions();
+main().catch(e => {
+  console.log(JSON.stringify({ok:false, stage:e.stage || 'runtime', error:e.message,
+    submissionStatus:e.submissionStatus || (attempted ? 'unknown' : 'blocked'),
+    published:false, details:e.details, resumeReady:!!job?.saved?.hash, ...e.extra}));
+  process.exitCode = 1;
+});

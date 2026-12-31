@@ -63,11 +63,8 @@ async function main() {
   let startChromeExecutable = null;
   try { fs.accessSync(startChrome, fs.constants.X_OK); startChromeExecutable = true; }
   catch { startChromeExecutable = process.platform === 'win32' ? null : false; }
-  let cdpReachable = false;
-  try {
-    const r = await fetch(`http://127.0.0.1:${runtime.port}/json/version`, { signal: AbortSignal.timeout(1500) });
-    cdpReachable = r.ok;
-  } catch {}
+  const state = await require('../lib/cdp').inspectCdp(runtime);
+  const cdpReachable = state.status === 'ready' && !state.profileConflict;
   const facts = {
     uid: typeof process.getuid === 'function' ? process.getuid() : null,
     display: process.platform !== 'linux' || !!(env.DISPLAY || env.WAYLAND_DISPLAY),
@@ -83,7 +80,8 @@ async function main() {
   };
   const verdict = classifyEnv(facts);
   console.log(JSON.stringify({
-    ok: verdict.prerequisitesMet,
+    ok: verdict.prerequisitesMet && !state.profileConflict && ['ready', 'refused'].includes(state.status),
+    cdpStatus: state.status, cdpError: state.error, profilePort: state.profilePort, profileConflict: state.profileConflict,
     client: 'muse-cloud',
     platform: process.platform, arch: process.arch, node: process.version,
     chrome, browserAvailable: !!chrome,

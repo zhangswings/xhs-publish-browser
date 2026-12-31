@@ -68,11 +68,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const current = new URL(page.url());
     if (current.origin !== Session.ORIGIN || current.pathname !== '/new/note-manager') throw new Error('未进入创作平台笔记管理页，已停止');
 
+    const { checkIdentity } = require('../lib/identity');
+    const identity = await checkIdentity(page, runtime, { required:true });
     const result = await DeleteFlow.runDelete({
+      userId:identity.userId,
+      recheck:() => checkIdentity(page, runtime, { expectedId:identity.userId }),
       page, noteId: NOTE_ID, title: TITLE, confirmCode: CONFIRM,
       pendingFile: runtime.pendingFile, recordFile: runtime.recordFile, port: runtime.port, profile: runtime.profile,
       shot: SHOT || undefined, sleep,
     });
+    result.identity = identity;
     result.port = runtime.port;
     result.profile = runtime.profile;
     out(result);

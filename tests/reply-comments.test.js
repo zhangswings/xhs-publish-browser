@@ -9,8 +9,11 @@ const os = require('node:os');
 const base = path.join(__dirname, '..');
 const reply = require('../scripts/reply-comments.js');
 
-function cli(args) {
-  return spawnSync(process.execPath, ['scripts/reply-comments.js', ...args], { cwd: base, encoding: 'utf8', timeout: 15000 });
+function cli(args, extraEnv = {}, nodeArgs = []) {
+  return spawnSync(process.execPath, [...nodeArgs, 'scripts/reply-comments.js', ...args], {
+    cwd: base, encoding: 'utf8', timeout: 15000,
+    env: { ...process.env, XHS_EXPECT_USER_ID: '', ...extraEnv },
+  });
 }
 
 function tmpFile(name, content) {
@@ -135,4 +138,99 @@ test('reply-comments: buildUrl 透传短链并按 noteId 构造探索页地址',
 test('reply-comments: oneLine 与 squeeze 处理换行、全角空格与零宽字符', () => {
   assert.equal(reply.oneLine('a\r\n\r\n  b\t c\u00a0'), 'a b c');
   assert.equal(reply.squeeze('你 好\u200b\n世界'), '你好世界');
+});
+
+test('reply-comments: resolveExpectedUserId 与 --send 账号校验在连接前执行', () => {
+  const a = 'a'.repeat(24), b = 'b'.repeat(24);
+  assert.equal(reply.resolveExpectedUserId({}, {}), '');
+  assert.equal(reply.resolveExpectedUserId({ send: false }, {}), '');
+  assert.equal(reply.resolveExpectedUserId({ send: true, expectUserId: a }, {}), a);
+  assert.equal(reply.resolveExpectedUserId({ send: true }, { XHS_EXPECT_USER_ID: a }), a);
+  assert.throws(() => reply.resolveExpectedUserId({ send: true }, {}), /expect-user-id/);
+  assert.throws(() => reply.resolveExpectedUserId({ expectUserId: 'bad' }, {}), /24/);
+  assert.throws(() => reply.resolveExpectedUserId({}, { XHS_EXPECT_USER_ID: 'bad' }), /24/);
+  assert.throws(() => reply.resolveExpectedUserId({ send: true, expectUserId: a }, { XHS_EXPECT_USER_ID: b }), /不一致/);
+
+  const missing = cli(['--note-id', a, '--comment-id', 'c1', '--content', 'hi', '--send']);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /--expect-user-id/);
+
+  const invalidArg = cli(['--note-id', a, '--comment-id', 'c1', '--content', 'hi', '--expect-user-id', 'bad']);
+  assert.equal(invalidArg.status, 2);
+  assert.match(invalidArg.stderr, /24/);
+
+  const invalidEnv = cli(['--note-id', a, '--comment-id', 'c1', '--content', 'hi', '--send'], { XHS_EXPECT_USER_ID: 'bad' });
+  assert.equal(invalidEnv.status, 2);
+  assert.match(invalidEnv.stderr, /24/);
+
+  const mismatch = cli(['--note-id', a, '--comment-id', 'c1', '--content', 'hi', '--send', '--expect-user-id', a], { XHS_EXPECT_USER_ID: b });
+  assert.equal(mismatch.status, 2);
+  assert.match(mismatch.stderr, /不一致/);
+});
+
+test('reply-comments: 预览记录账号 A，切换至账号 B 后 --send 在点击前中止', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xhs-reply-acct-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const profile = path.join(dir, 'profile');
+  const preload = path.join(dir, 'mock-cdp.cjs');
+  const clicksFile = path.join(dir, 'clicks.log');
+  const noteId = 'c'.repeat(24), userA = 'a'.repeat(24), userB = 'b'.repeat(24);
+  const noteUrl = `https://www.xiaohongshu.com/explore/${noteId}`;
+
+  fs.writeFileSync(preload, `
+    'use strict';
+    const fs = require('node:fs');
+    const cdp = require(${JSON.stringify(path.join(base, 'lib/cdp.js'))});
+    const clicksFile = process.env.MOCK_CLICKS_FILE;
+    const recordClick = label => fs.appendFileSync(clicksFile, label + '\\n');
+    const mockPage = {
+      url: () => process.env.MOCK_NOTE_URL,
+      goto: async () => {},
+      waitForSelector: async () => {},
+      close: async () => {},
+      mouse: { move: async () => {}, wheel: async () => {}, click: async () => recordClick('submit') },
+      keyboard: { type: async () => {} },
+      evaluate: async (fn, arg) => {
+        const src = fn.toString();
+        if (fn.name === 'pageIdentity') return { userId: process.env.MOCK_USER_ID, nickname: '模拟账号' };
+        if (src.includes('__xhsReplyExpanded')) return 0;
+        if (src.includes('note-scroller') && src.includes('dispatchEvent')) return { cnt: 1, top: 100, h: 100, ch: 100 };
+        if (src.includes('note-scroller') && src.includes('clientHeight')) return { cnt: 1, top: 100, h: 100, ch: 100 };
+        if (src.includes('#detail-title')) return { url: process.env.MOCK_NOTE_URL, noteId: '${noteId}', title: '测试笔记', author: '作者', commentCountShown: '1' };
+        if (src.includes('matchedBy')) {
+          return {
+            ok: true, matchedBy: 'id', isSub: false,
+            target: { id: 'c1', author: '评论者', authorId: 'd'.repeat(24), isAuthor: false, text: '你好', date: '今天' },
+            existing: null, replyIds: [], uncertain: false, hasThread: true,
+          };
+        }
+        if (src.includes('draft_present')) { recordClick('reply'); return 'reply_box_missing'; }
+        return 0;
+      },
+    };
+    const mockBrowser = { newPage: async () => mockPage, disconnect: async () => {} };
+    cdp.attachBrowser = async () => mockBrowser;
+    cdp.newBackgroundPage = async () => mockPage;
+  `);
+
+  const common = ['--url', noteUrl, '--comment-id', 'c1', '--content', '谢谢', '--no-scroll', '--json'];
+  const baseEnv = { XHS_ACCOUNT: '', XHS_PROFILE: profile, MOCK_NOTE_URL: noteUrl, MOCK_CLICKS_FILE: clicksFile };
+  fs.writeFileSync(clicksFile, '');
+
+  const preview = cli(common, { ...baseEnv, MOCK_USER_ID: userA }, ['-r', preload]);
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  const previewOut = JSON.parse(preview.stdout);
+  assert.equal(previewOut.ok, true);
+  assert.equal(previewOut.dryRun, true);
+  assert.equal(previewOut.identity.userId, userA);
+  assert.equal(previewOut.results[0].status, 'preview');
+  assert.equal(fs.readFileSync(clicksFile, 'utf8'), '');
+  const lastLoginPath = path.join(profile + '.xhs-state', 'last-login.json');
+  assert.equal(JSON.parse(fs.readFileSync(lastLoginPath, 'utf8')).userId, userA);
+
+  const send = cli([...common, '--send', '--expect-user-id', userA], { ...baseEnv, MOCK_USER_ID: userB }, ['-r', preload]);
+  assert.equal(send.status, 1, send.stdout + send.stderr);
+  assert.match(send.stderr, /不一致/);
+  assert.equal(fs.readFileSync(clicksFile, 'utf8'), '');
+  assert.equal(JSON.parse(fs.readFileSync(lastLoginPath, 'utf8')).userId, userA);
 });

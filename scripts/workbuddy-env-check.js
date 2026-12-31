@@ -72,12 +72,8 @@ async function main() {
   let startChromeExecutable = null;
   try { fs.accessSync(startChrome, fs.constants.X_OK); startChromeExecutable = true; }
   catch { startChromeExecutable = process.platform === 'win32' ? null : false; }
-  let cdpReachable = false;
-  let cdpBrowser = null;
-  try {
-    const r = await fetch(`http://127.0.0.1:${runtime.port}/json/version`, { signal: AbortSignal.timeout(1500) });
-    if (r.ok) { cdpReachable = true; cdpBrowser = ((await r.json()).Browser || '').slice(0, 60) || null; }
-  } catch {}
+  const state = await require('../lib/cdp').inspectCdp(runtime);
+  const cdpReachable = state.status === 'ready' && !state.profileConflict;
   const facts = {
     chrome,
     cdpReachable,
@@ -88,11 +84,12 @@ async function main() {
   };
   const verdict = classifyEnv(facts);
   console.log(JSON.stringify({
-    ok: verdict.prerequisitesMet,
+    ok: verdict.prerequisitesMet && !state.profileConflict && ['ready', 'refused'].includes(state.status),
+    cdpStatus: state.status, cdpError: state.error, profilePort: state.profilePort, profileConflict: state.profileConflict,
     client: 'workbuddy-macos',
     platform: process.platform, arch: process.arch, node: process.version,
     chrome, browserAvailable: !!chrome,
-    cdpReachable, cdpBrowser, port: runtime.port,
+    cdpReachable, cdpBrowser: state.browser || null, port: runtime.port,
     profile: runtime.profile, profileExists: facts.profileExists,
     dataDir: runtime.dataDir, configSource: runtime.source,
     sharedDefaultProfile: facts.sharedDefaultProfile,

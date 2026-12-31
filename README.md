@@ -12,9 +12,22 @@
 > [!IMPORTANT]
 > 本项目通过社区前端页面自动化操作创作平台，依赖页面结构并可能受平台改版、账号权限、出口网络或风控影响。默认执行 **dry-run（只填写、不发布）**；真实发布与删除都需要明确操作意图。Muse 云端独立 Chrome 登录目前受 IP 风控和沙箱限制，尚不能视为云端自动发布已可用。
 
-[文档导航](docs/README.md) · [AI 工作台接入](#接入任何-ai-工作台) · [快速开始](#快速开始) · [Agent 与 MCP](#agent-skill-与-mcp-配置) · [兼容性](#兼容性) · [安全边界](#安全边界) · [参与贡献](CONTRIBUTING.md)
+[文档导航](docs/README.md) · [AI 工作台接入](#接入任何-ai-工作台) · [快速开始](#快速开始) · [Agent 与 MCP](#agent-skill-与-mcp) · [兼容性](#兼容性) · [安全边界](#可靠性设计) · [参与贡献](CONTRIBUTING.md)
 
 ---
+
+## 2.0 功能入口
+
+| 任务 | 操作和说明 |
+|---|---|
+| 查找选题、分析评论 | [搜索和洞察](docs/insights.md) |
+| 看未读、阅读或回复评论 | [通知](docs/notifications.md) · [单条回复](docs/reply-comments.md) |
+| 查看账号和笔记表现 | [数据口径](docs/stats.md) · [日报周报](docs/report.md) · [本地看板](docs/dashboard.md) |
+| 作者追踪、评论待办 | [追踪](docs/tracking.md) |
+| 监测和飞书归档 | [授权及范围](docs/operations.md) |
+| 发布和编辑 | [离线队列](docs/queue.md) · [地点及定时](docs/publish-upgrade.md) · [回执](docs/verify-publish.md) |
+
+查询未读优先使用 unread。打开通知列表可能清除未读，先取得明确同意。回复前展示当前账号、目标评论与回复原文，经逐条授权并核对预览账号 ID 后才发送。结果不明只回查。归档默认本地预览，核对目标表并得到授权后才能写入。不要将发布授权延伸到回复、归档或删除。
 
 ## 为什么是它
 
@@ -47,11 +60,12 @@ DeepSeek、Claude 等是模型或模型服务；WorkBuddy、Codex、Antigravity�
 
 ## 核心能力
 
-- **发布与预览**：新建图文笔记，先 dry-run 核对截图与回读结果，再显式发布。
+- **发布与预览**：新建图文笔记，先用[离线队列](docs/queue.md)核对内容，再显式发布。MCP 新建默认离线，onlinePreview=true 允许上传。直接运行 publish.js 会上传。
 - **编辑已发布笔记**：按 `noteId` 进入编辑页，只修改传入的标题、正文或话题。
 - **话题探测与预检**：只在平台联想候选中点击精确同名话题；没有同名项时保留纯文本并告警。
 - **发布前自查**：标题、正文、图片、话题或页面状态不符合请求时拒绝提交。
-- **评论读取与回复**：只读抓取笔记正文、评论与楼中楼；回复评论默认只预览，`--send` 才以当前登录账号提交，同线程已有同文案回复自动跳过，发送后回读确认。
+- **评论读取与回复**：只读抓取笔记正文、评论与楼中楼；回复评论默认预览，`--send` / `send=true` 须传入预览返回的 24 位账号 ID，同线程已有同文案回复自动跳过，发送后回读确认。
+- **搜索、通知与运营复盘**：支持搜索对比、评论洞察、未读查询、账号/笔记看板、日报周报、本地看板、作者追踪、评论待办及默认预览的 CLI 飞书归档。
 - **两步删除**：先核对唯一 `noteId`、完整标题和不可恢复提示，取消弹窗后返回一次性确认码；用户逐篇明确确认后才提交删除。
 - **结果可审计**：返回结构化 JSON；提交结果不确定时返回 `unknown`，不自动重复点击。
 - **环境诊断**：提供通用 `doctor`、Muse 云端适配检查与 WorkBuddy 本机只读检查。
@@ -60,13 +74,16 @@ DeepSeek、Claude 等是模型或模型服务；WorkBuddy、Codex、Antigravity�
 
 | 操作 | CLI 入口 | MCP 工具 | 说明 |
 |---|---|---|---|
-| 发布/预览图文 | `scripts/publish.js` | `xhs_publish_note` | 默认预览；`--publish` 才提交 |
+| 发布/预览图文或视频 | `scripts/publish.js` / `scripts/queue.js` | `xhs_publish_note` | 默认预览（MCP 新建本地默认离线）；`--publish` 才提交；`--unschedule` 仅预览 |
 | 编辑已发布笔记 | `scripts/publish.js --edit <noteId>` | `xhs_publish_note` | 只改传入字段 |
+| 账号与质检/核验 | `scripts/identity.js` / `scripts/quality.js` / `scripts/verify.js` | `xhs_identity` / `xhs_quality` / `xhs_queue` / `xhs_verify_note` | 核对登录身份、离线质检、查看队列、回查管理页状态 |
 | 话题探测 | `scripts/publish.js --probe-topics` | `xhs_probe_topics` | 必须显式提供测试图片或测试笔记 |
 | 自检 | `scripts/selftest.js` | `xhs_selftest` | 校验页面选择器与话题联想 |
 | 列出笔记 | `scripts/list.js` | `xhs_list_notes` | 只读，获取 `noteId` 或回查发布结果 |
-| 读取评论 | `scripts/read-comments.js` | — | 只读，抓笔记正文 + 评论 + 楼中楼（自动展开 / 滚动） |
-| 回复评论 | `scripts/reply-comments.js` | — | 默认预览；`--send` 才提交；幂等跳过 + 回读确认 |
+| 搜索与评论 | `scripts/search.js` / `scripts/read-comments.js` / `scripts/reply-comments.js` | `xhs_search` / `xhs_read_comments` / `xhs_reply_comment` | 回复默认预览，发送须传 `expectUserId` |
+| 通知查询 | `scripts/notifications.js` | `xhs_unread` / `xhs_notifications` | 打开列表可能清除未读，须显式授权 |
+| 数据、追踪与看板 | `scripts/stats.js` / `scripts/report.js` / `scripts/track.js` / `scripts/dashboard.js` | `xhs_stats` / `xhs_report` / `xhs_track_author` / `xhs_comment_todos` / `xhs_collect_todos` | 账号统计、日报周报、作者追踪、评论待办 |
+| 监测与飞书归档 | `scripts/monitor.js` / `scripts/archive.js` | — | 前台监测；归档默认预览，仅 CLI `--write` 追加 |
 | 删除笔记 | `scripts/delete.js` | `xhs_delete_note` | 预览/一次性确认码两步流程 |
 | 环境诊断 | `scripts/doctor.js` 等 | — | 只读，不登录、不发布 |
 
@@ -117,7 +134,7 @@ node scripts/publish.js \
 ```
 
 - 不传 `--publish` 时只填写并截图，不发布。
-- 正文文件以空行分段；段内换行会合并为空格。
+- 正文文件以空行分段；段内单换行会保留（逐行粘贴并用 Enter 分隔）。
 - 默认每次使用新标签页，避免复用上一轮残留输入；`--keep-open` 可保留本次页面。
 - 核对截图、JSON 与页面内容无误后，才在命令末尾加 `--publish`。
 
@@ -158,18 +175,7 @@ node scripts/selftest.js --image ./test.png --topics
 
 # 删除预览（不会真正删除）
 node scripts/delete.js '<noteId>' --title '<完整标题>'
-
-# 只读抓取笔记与评论区（自动展开「展开 N 条回复」并滚动加载；支持 xhslink 短链）
-node scripts/read-comments.js --url "https://xhslink.com/o/xxxx" --out comments.json
-node scripts/read-comments.js --url "<笔记链接>" --limit 300 --shot page.png
-
-# 回复评论：默认只定位并预览（不点「回复」、不输入、不发送）；核对目标与文案后加 --send
-node scripts/reply-comments.js --url "https://xhslink.com/o/xxxx" \
-  --comment-id <commentId> --author "<作者昵称>" --expect "<原文片段>" --content "回复内容"
-node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json --send --out reply-result.json --shots ./shots
 ```
-
-回复评论以当前独立 Chrome 已登录账号公开可见：默认只预览，`--send` 才提交；同线程已有同文案回复自动跳过（`--force` 强制再发）；只点一次「发送」，未回读到同线程回复时返回 `unverified` 且不自动重试。规则与验证范围见 [回复评论说明](docs/reply-comments.md)。
 
 删除是**不可恢复操作**。预览只核对目标并返回 30 分钟有效的一次性确认码；必须向用户展示目标与风险并取得明确同意后，才能使用同一 `noteId`、标题和确认码执行第二步。完整规则见 [删除说明](docs/delete-notes.md)。
 
@@ -196,11 +202,11 @@ export XHS_PORT=9444
 
 共享默认 profile 时，平台自动保存的草稿可能被恢复到新页面。验证或接入新客户端时建议使用独立 `XHS_PROFILE` 与空闲端口，并在提交前核对当前账号和页面。详见 [主分支稳定性修复记录](docs/main-page-stability-fix.md)。
 
-## Agent Skill 与 MCP 配置
+## Agent Skill 与 MCP
 
 ### Agent Skill
 
-将 [SKILL.md](SKILL.md) 交给支持 Skill / 本地命令执行的 Agent。Skill 不依赖特定模型；DeepSeek、Claude 驱动的本地 Harness 只要能加载 Skill 并运行命令即可使用。Skill 内已约定何时预览、何时发布、删除前如何要求用户确认，以及遇到风控、登录失效或未知提交结果时的处理方式。
+将 [SKILL.md](SKILL.md) 交给支持 Skill / 本地命令执行的 Agent。Skill 内已约定何时预览、何时发布、删除前如何要求用户确认，以及遇到风控、登录失效或未知提交结果时的处理方式。
 
 ### MCP Server
 
@@ -223,9 +229,13 @@ npm run mcp
 }
 ```
 
-MCP 暴露 `xhs_login_check`、`xhs_list_notes`、`xhs_probe_topics`、`xhs_publish_note`、`xhs_selftest`、`xhs_delete_note`。MCP 删除与 CLI 共用两步校验：首次调用返回预览和确认码，不会删除；客户端必须停下取得用户明确同意，再以相同目标和确认码调用。
+MCP 共暴露 **20 个工具**：
 
-MCP 协议本身与模型、客户端品牌无关。Claude Desktop、Claude Code、Cursor 等 MCP 客户端可按各自配置方式启动该 stdio 命令；本项目提供标准入口与自动化测试，但不会把“协议兼容”写成“每个客户端均已逐项验收”。
+- 发布与校验：`xhs_login_check`、`xhs_identity`、`xhs_quality`、`xhs_queue`、`xhs_list_notes`、`xhs_probe_topics`、`xhs_publish_note`、`xhs_verify_note`、`xhs_selftest`、`xhs_delete_note`
+- 互动与搜索：`xhs_search`、`xhs_unread`、`xhs_notifications`、`xhs_read_comments`、`xhs_reply_comment`
+- 数据与运营：`xhs_stats`、`xhs_report`、`xhs_track_author`、`xhs_comment_todos`、`xhs_collect_todos`
+
+MCP 删除与 CLI 共用两步校验：首次调用返回预览和确认码，不会删除；客户端必须停下取得用户明确同意，再以相同目标和确认码调用。MCP 回复默认预览，`send=true` 必须传入预览返回的 24 位 `expectUserId`。MCP 新建本地图文或视频默认离线预览，线上预览与提交须携带 `previewId`。飞书归档与前台监测不暴露到 MCP。
 
 MCP 的浏览器运行环境由服务进程继承；需要在豆包或其他环境使用时，请同时设置其 `XHS_PROFILE` 与 `XHS_PORT`。
 
@@ -258,9 +268,7 @@ flowchart LR
 
 | 环境 | 已验证 | 未完成 / 限制 | 记录 |
 |---|---|---|---|
-| Codex / 本机 CLI Agent（macOS 独立 Chrome，当前 `main` 稳定路径） | 登录检查、选择器/话题自检、精确话题、无同名话题回退、`--precheck-topics`、多轮 dry-run | 本次复验未执行真实发布；删除需单独逐篇授权 | [稳定性修复](docs/main-page-stability-fix.md) |
-| Claude Desktop / Claude Code / Cursor 等 MCP 客户端 | 提供标准 stdio MCP、工具清单与初始化测试 | 未在仓库内逐一完成客户端侧真实验收；接入取决于客户端 MCP 配置和本地 Node/Chrome 环境 | [MCP 配置](#mcp-server) |
-| DeepSeek 等模型驱动的本地 Agent / Harness | 只要宿主提供本地命令、MCP 或 Skill 能力即可调用 | 本项目不依赖模型 API；未对具体 Harness 逐一验收 | [Agent Skill 与 MCP 配置](#agent-skill-与-mcp-配置) |
+| macOS 本地独立 Chrome（当前 `main` 稳定路径） | 登录检查、选择器/话题自检、精确话题、无同名话题回退、`--precheck-topics`、多轮 dry-run | 本次复验未执行真实发布；删除需单独逐篇授权 | [稳定性修复](docs/main-page-stability-fix.md) |
 | WorkBuddy 桌面端 | macOS 环境只读检查；登录/CDP 曾验证 | 共享 profile 曾恢复遗留草稿；WorkBuddy 运行环境当时拦截过 CLI 填表命令，需客户端侧复验 | [WorkBuddy 记录](docs/workbuddy-env-adaptation.md) |
 | 豆包工作环境 | 配置解析、环境诊断、共享登录态下的预览记录 | 独立 `~/.doubaowork/xhs-profile` 与 9444 首次登录未验证；旧记录中的公共问题需在最新 `main` 复验 | [豆包记录](docs/doubao-work-env-verify.md) |
 | Antigravity 本地 | 曾完成登录检查、预览、真实发布及管理页回查（较早基线） | 最新 `main` 的公开稳定性修复需在 Antigravity 侧重新执行一次干净 dry-run | [Antigravity 记录](docs/antigravity-p0-adapter.md) |
@@ -271,8 +279,8 @@ Muse 验证中确认过平台出口 CA 会轮换：必须刷新隔离 NSS 库中
 
 ## 已知限制
 
-- 不适用于视频笔记、自动多账号切换或绕过平台风控。
-- 定时发布暂不启用；指定可见范围、原创声明、AI 内容声明的页面状态尚不能可靠回读，因此这些参数与 `--publish` 同用时会被门禁阻断，请在预览页面核对后手动完成。
+- 支持本地视频上传预览与回读核验，但视频/定时/声明的真实提交仍待目标环境实测；`--unschedule` / `unschedule: true` 仅支持预览。不适用于自动多账号切换或绕过平台风控。
+- [发布设置](docs/publish-upgrade.md)必须按页面实际状态核对。无法确认时停止，不能去掉已要求的声明重试。
 - 平台是社区应用而非稳定 API；改版可能影响选择器、输入行为或话题联想，需要运行 `selftest` 并按 [排错手册](references/troubleshooting.md) 更新选择器。
 - 真实发布的最终可见性、审核结果与账号权限以创作平台为准；`accepted` 不等于审核通过或公开可见。
 - 删除两步流程已通过模拟与接口证据验证，但真实页面删除仍应只在指定的可丢弃测试笔记上、取得逐篇明确授权后验收。
@@ -316,6 +324,16 @@ node scripts/doctor.js
 
 - 设计思路参考社区项目 [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp)；本项目聚焦图文发布、严格回读与跨客户端适配。
 - 浏览器自动化基于 [Puppeteer](https://pptr.dev/) 的 `puppeteer-core`。
+
+## 2.0 图文任务
+
+默认按 [本地队列](docs/queue.md) 审稿。使用同一浏览器配置、相同本地图片及发布参数时，可继续原页面。仅在图片顺序和内容均能核对时续传；关闭、刷新、手工改动后先检查已有草稿。远程图片、视频、已有笔记编辑不参与续传。
+
+提交响应缺少 ID 时，工具核对同一账号提交前后的管理页、标题、时间和状态。证据不足时不重发。已核实完整 ID 后可执行 `node scripts/verify.js --note-id ID --title 标题 --repair-ts 原记录时间`。不能据此补写缺少账号或提交起始时间的旧日志。
+
+运行 `node scripts/workbuddy-skill.js` 输出 WorkBuddy 专用清单，打包时仅替换副本中的 SKILL.md。源清单供 Codex 使用。设置 XHS_TEST_CHROME 为 Chrome 可执行文件路径后运行 npm test，可额外验证本地模拟编辑页面。
+
+MCP 新建本地图文或视频时先用 xhs_login_check 核验身份，再离线预览。线上预览及正式提交需携带返回的 previewId 和原始参数。账号、文案、图片或设置有改动时重新离线预览。远程链接不提供本地文件内容核验。
 
 ## License
 

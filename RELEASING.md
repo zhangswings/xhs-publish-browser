@@ -7,7 +7,7 @@
 - 遵循 Semantic Versioning：破坏兼容性用 major，新功能用 minor，向后兼容修复用 patch。
 - `package.json`、`package-lock.json` 根版本、`CHANGELOG.md` 必须一致。
 - MCP `serverInfo.version` 从 `package.json` 读取，不需要手动修改。
-- 当前版本线：`1.3.x`；Node.js 最低要求为 `22.12.0`。
+- 当前版本线：`2.0.x`；Node.js 最低要求为 `22.12.0`。
 
 ## 发布前检查
 
