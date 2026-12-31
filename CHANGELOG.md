@@ -10,6 +10,41 @@
 - 设计 Muse 支持的托管浏览器/连接器路线，或等待平台提供可用的独立浏览器登录与沙箱条件。
 - 研究可见范围、原创/AI 声明、定时发布的可回读校验；在可靠前保持门禁阻断。
 
+## [2.0.0] - 2026-12-31
+
+### Added
+
+- 离线审稿与版本队列（`lib/queue.js`、`scripts/queue.js`）：默认本地生成预览，降低平台草稿堆积；支持本地质检（`lib/preflight.js`、`lib/quality.js`、`scripts/quality.js`）。
+- 账号核验与隔离（`lib/identity.js`、`scripts/identity.js`、`XHS_ACCOUNT`）：记录最近成功登录账号作为离线任务 hints，不绑定特定个人账号；提供独立后台标签与 CDP 校验（`lib/cdp.js`）。
+- 同任务编辑页续传与防误发校验（`lib/resume.js`、`lib/editor-guard.js`）：保护图片顺序、正文与话题一致性，未决提交禁止重复点击。
+- 发布核验与回执补全（`lib/verify-publish.js`、`lib/receipt.js`、`scripts/verify.js`）：支持管理页差量核验、同标题受理拦截与带完整证据链的记录补全。
+- 地点选择、视频预览、定时编辑预览及逐行正文保留（`lib/video.js`、`lib/publish-settings.js`、`lib/flow.js`）。
+- 扩展为 20 个 MCP 工具（`lib/community-tools.js`、`scripts/mcp-server.js`），新增通知查询、搜索与评论洞察、账号/笔记数据统计、日报周报、本地看板、作者追踪、评论待办及 CLI 可选飞书归档。
+- WorkBuddy 专用清单生成脚本 `scripts/workbuddy-skill.js`。
+
+### Changed
+
+- 正文填写改为逐行粘贴并用 Enter 分隔，保留段落内的列表换行，空行分隔段落；话题联想增加异步等待。
+- 升级 `ws` 依赖至 `8.23.4`（`npm audit` 0 漏洞）。
+- 整合公开版评论读取、指定评论回复及通用 AI 工作台接入说明，保留既有 CLI 与文档。
+
+### Security
+
+- 取消定时（`--unschedule` / `unschedule: true`）仅允许预览、禁止与 `--publish` / `publish: true` 同用，避免关闭定时开关后误触立即公开发布。
+- 评论回复发送（`--send` / `send: true`）必须传入并核对预览返回的 24 位账号 ID（`--expect-user-id` / `expectUserId` 或 `XHS_EXPECT_USER_ID`），切号即中止且不覆盖最近登录记录。
+- 通知列表打开可能清除未读标记，须显式授权；归档脚本默认本地预览，不暴露到 MCP，仅在显式 `--write` 且字段与快照时间匹配时追加。
+
+### Breaking Changes
+
+- MCP `xhs_publish_note` 新建本地图文或视频默认执行离线预览，线上预览或提交须携带同账号同素材生成的 `previewId`。
+- `scripts/reply-comments.js --send` 与 MCP `xhs_reply_comment`（`send=true`）新增必填预览账号 ID（`--expect-user-id` / `expectUserId`）。
+- `--unschedule` / `unschedule: true` 不可再与 `--publish` / `publish: true` 组合使用。
+
+### Known limitations
+
+- 本次整合验证覆盖离线模拟、模拟账号、隔离 Chrome 本地测试页及 GitHub CI；发布、评论发送、删除、定时变更、通知标已读及飞书写入均未在真实账号上执行。
+- 真实页面视频/定时/声明提交与 WorkBuddy 实际导入仍待目标环境复验。
+
 ## [1.4.0] - 2026-12-17
 
 ### Added

@@ -8,7 +8,8 @@
 # 浏览器一死，后续所有发布/编辑都会报端口拒绝连接。
 set -euo pipefail
 
-PROFILE="${XHS_PROFILE:-$HOME/.workbuddy/xhs-profile}"
+CONFIG="$(cd "$(dirname "$0")" && pwd)/../lib/config.js"
+PROFILE="$(node -e 'process.stdout.write(require(process.argv[1]).resolveRuntime().profile)' "$CONFIG")"
 PORT="${XHS_PORT:-9333}"
 CHROME="${CHROME_BIN:-}"
 if [ -z "$CHROME" ]; then
@@ -26,9 +27,13 @@ fi
 # 非正常退出会留下指向已死 PID 的锁，新实例会起不来
 # Profile locks are handled by Chrome; do not remove locks of a running session.
 
-if curl -s --max-time 2 "http://127.0.0.1:$PORT/json/version" >/dev/null 2>&1; then
-  echo "端口 $PORT 上已有实例，直接复用。"
+CDP="$(cd "$(dirname "$0")" && pwd)/../lib/cdp.js"
+if node "$CDP"; then
+  echo "端口 $PORT 上已有 Chrome CDP，连接时将再核对 profile。"
   exit 0
+else
+  status=$?
+  if [ "$status" != 2 ]; then exit "$status"; fi
 fi
 
 # --disable-gpu / --disable-software-rasterizer：
@@ -56,14 +61,10 @@ nohup "$CHROME" "$@" \
   about:blank >"$LOG" 2>&1 &
 
 PID=$!
-for _ in $(seq 1 20); do
-  sleep 0.5
-  if curl -s --max-time 2 "http://127.0.0.1:$PORT/json/version" >/dev/null 2>&1; then
-    echo "Chrome 已就绪：pid=$PID 端口=$PORT 日志=$LOG"
-    exit 0
-  fi
-done
+if node "$CDP" --wait; then
+  echo "Chrome 已就绪：pid=$PID 端口=$PORT 日志=$LOG"
+  exit 0
+fi
 
 echo "Chrome 未能在 $PORT 就绪，看日志：$LOG" >&2
-tail -5 "$LOG" >&2 || true
 exit 1

@@ -10,13 +10,13 @@ node scripts/reply-comments.js --url "https://xhslink.com/o/xxxx" \
   --comment-id <commentId> --author "<作者昵称>" --expect "<原文片段>" \
   --content "回复内容"
 
-# 2) 单条发送
+# 2) 单条发送（须传入预览返回的 24 位账号 ID）
 node scripts/reply-comments.js --url "<笔记链接>" --comment-id <commentId> \
-  --content-file reply.txt --send --shot reply-after.png
+  --content-file reply.txt --expect-user-id <userId> --send --shot reply-after.png
 
 # 3) 批量：plan.json 非空数组，元素 { commentId?, author?, expect?, text }
 node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json \
-  --send --out reply-result.json --shots ./shots
+  --expect-user-id <userId> --send --out reply-result.json --shots ./shots
 ```
 
 `commentId` 是评论 item 的 id 去掉 `comment-` 前缀（主评论与楼中楼同一规则）。不提供 `commentId` 时用 `author` + `expect` 原文片段定位，命中多条返回 `ambiguous` 并列出候选，不会猜一条；同时提供 `commentId` 与 `author`/`expect` 时作为校验，不符返回 `mismatch`。
@@ -35,8 +35,8 @@ node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json \
 | 边界 | 行为 |
 |---|---|
 | 默认 dry-run | 只展开回复、滚动加载与读取页面；不点目标评论的「回复」按钮、不聚焦输入框、不输入、不提交 |
-| 显式发送 | 只有 `--send` 才会输入并点击「发送」；回复以当前登录账号公开可见，发送前先用预览核对目标与文案 |
-| 幂等跳过 | 目标所在线程（`.parent-comment`）已有去空白后完全同文案的回复时跳过，`status: already`；`--force` 才强制再发（此时回读无法区分新旧同文案回复） |
+| 显式发送 | 只有 `--send` 才会输入并点击「发送」，且必须同时传入预览返回的 `--expect-user-id <24位账号ID>`（或 `XHS_EXPECT_USER_ID`），防止预览后切号误发；回复以当前登录账号公开可见，发送前先用预览核对目标与文案 |
+| 幂等跳过 | 目标所在线程（`.parent-comment`）已有本人去空白后完全同文案的回复时跳过，`status: already`；`--force` 才强制再发（回读排除发送前已加载的旧回复 ID） |
 | 单次提交 | 只点一次「发送」，不自动重试；未回读到同线程回复时 `status: unverified`、退出码 4，请人工核对评论区，不要直接重跑 |
 | 不覆盖草稿 | 回复输入框已有内容时中止该条（`draft_present`），不清空、不输入 |
 | 失败语义 | `not_found` / `ambiguous` / `mismatch` / `reply_box_missing` / `draft_present` / `input_mismatch` / `send_disabled` / `unverified` / `error` 均记为失败，整批退出码 4；不猜目标、不跳过校验 |
@@ -52,15 +52,15 @@ node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json \
 | 回复按钮 | `.comment-item .reply`（`div.reply.icon-container`，内含 `svg.reply-icon`） | 主评论与楼中楼都有；文本为「回复」或数字 |
 | 回复输入框 | `p#content-textarea[contenteditable="true"]` | 不是 `textarea`；点 `.reply` 后会聚焦到它 |
 | 发送按钮 | `.right-btn-area button.submit` | 输入框为空时带 `disabled` 与 `gray`，有内容后才解除 |
-| 取消按钮 | `.right-btn-area button.cancel` | 失败分支用它退出回复态 |
+| 取消按钮 | `.right-btn-area button.cancel` | 失败时保留草稿，不自动取消 |
 
 选择器集中在 `scripts/reply-comments.js` 顶部；`scripts/read-comments.js` 的展开逻辑与此同源，页面改版时两处一起改。
 
 ## 输入与回读
 
-- **逐字输入**：按字符调用键盘输入并加 45–110ms 随机间隔。评论输入框是 `contenteditable`，框架靠 `input` 事件更新状态，直接赋 `textContent` 不会生效。内容不一致时清空后逐字 `sendCharacter` 兜底，仍不一致返回 `input_mismatch` 并取消。
+- **逐字输入**：按字符调用键盘输入并加 45–110ms 随机间隔。评论输入框是 `contenteditable`，框架靠 `input` 事件更新状态，直接赋 `textContent` 不会生效。要求目标内唯一回复按钮激活输入框，原有草稿不覆盖。内容不一致返回 `input_mismatch` 并保留现场。
 - **单行化**：文案中的换行合并为空格（与页面展示一致），并避免逐字输入换行时触发回车；上限按 1000 字校验。
-- **发送后回读**：在目标评论所在线程的 `.comment-item-sub` 中查找与文案去空白后完全一致的回复，记录作者、是否作者标记与时间。先轮询 `--verify-timeout`（默认 9000ms）；未命中则刷新页面、重新展开与滚动再轮询最多 6000ms（`--no-reload-verify` 可关闭）；仍未命中返回 `unverified`。
+- **发送后回读**：在目标评论所在线程的 `.comment-item-sub` 中查找当前账号新增且与文案去空白后完全一致的唯一回复，记录作者、是否作者标记与时间。先轮询 `--verify-timeout`（默认 9000ms）；未命中则刷新页面、重新展开与滚动再轮询最多 6000ms（`--no-reload-verify` 可关闭）；仍未命中返回 `unverified`。
 - **干跑不触碰输入**：`status: preview` 同时给出 `existing` 与 `wouldSkip`，便于在 `--send` 前发现重复。
 
 ## 验证范围
@@ -69,3 +69,7 @@ node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json \
 - **本地 mock 页面（`file://`，不联网）**：覆盖主评论发送、楼中楼发送、同线程已存在跳过、`--force` 强制再发、dry-run 不发送、`not_found`、按内容定位 `ambiguous`、`draft_present` 中止，以及部分失败时退出码 4。
 - **自动化测试**：`tests/reply-comments.test.js` 覆盖参数校验、plan 解析与归一化、URL 构造、文案单行化，不依赖浏览器。
 - **限制**：平台审核、折叠或接口延迟可能使新回复未即时出现，此时只会得到 `unverified`；主评论回复与楼中楼回复在页面上的展示顺序可能不同；未对真实笔记做自动重试、批量压测或并发发送。不同账号的回复能力与可见范围以登录页面的评论输入框是否出现为准（未出现返回 `reply_box_missing`）。
+
+## 后台预览验证
+
+在 macOS 独立 Chrome 9334 已登录环境，使用已有笔记分享链接读取评论后执行后台 dry-run，成功预览 1 条，发送 0 条。前一次自动验收在搜索阶段超时，改用已有链接后完成验证。正式发送流程未在本次验证中执行。不同窗口管理器和平台页面版本仍需各自验证。

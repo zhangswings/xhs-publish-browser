@@ -8,11 +8,11 @@
  *   node scripts/reply-comments.js --url "https://xhslink.com/o/xxxx" \
  *     --comment-id 6b22xxxxxxxxxxxxxxxxxxxxxxxx --content "回复内容"
  *
- *   # 2) 单条真发
- *   node scripts/reply-comments.js --url "<笔记链接>" --comment-id <id> --content-file reply.txt --send
+ *   # 2) 单条真发（须传入预览返回的 24 位账号 ID）
+ *   node scripts/reply-comments.js --url "<笔记链接>" --comment-id <id> --content-file reply.txt --expect-user-id <userId> --send
  *
  *   # 3) 批量（plan.json 为数组：[{ "commentId": "...", "author": "...", "expect": "...", "text": "..." }]）
- *   node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json --send --out result.json --shots ./shots
+ *   node scripts/reply-comments.js --url "<笔记链接>" --plan replies.json --expect-user-id <userId> --send --out result.json --shots ./shots
  *
  * 参数：
  *   --url <url>            笔记链接（支持 xhslink 短链）；与 --note-id 二选一
@@ -25,7 +25,8 @@
  *   --content-file <file>  从文件读取回复内容（换行会合并为空格，去首尾空白）
  *   --plan <file>          批量 plan JSON：非空数组，元素 { commentId?, author?, expect?, text }
  *   --send                 真正点击发送；不加时一律 dry-run（不点「回复」、不输入、不发送）
- *   --force                忽略「同线程已有同文案回复则跳过」，强制再发（可能重复，慎用）
+ *   --expect-user-id <id>  24 位小红书账号 ID（由预览返回）；--send 时必填（或通过 XHS_EXPECT_USER_ID 传入），防止切号误发
+ *   --force                忽略「同线程本人已有同文案回复则跳过」，强制再发（可能重复，慎用）
  *   --out <file>           把结构化结果写到 JSON 文件
  *   --shots <dir>          每条处理后在该目录截图（NN_<author>.png）
  *   --shot <file>          处理完最后一条后截图
@@ -34,14 +35,15 @@
  *   --no-reload-verify     发送后未即时回读到时不刷新页面复验
  *   --no-scroll            不自动滚动加载更多评论
  *   --port <n>             CDP 端口（默认 XHS_PORT 或 9333）
+ *   --profile <dir>        独立 Chrome 登录目录（默认 XHS_PROFILE 或内置目录）
  *   --json                 直接输出 JSON（默认打可读摘要）
  *   -h, --help             显示本说明
  *
  * 安全边界：
  *   - 回复会以当前独立 Chrome 已登录账号的身份公开可见；先用默认 dry-run 核对目标评论与文案，再加 --send。
  *   - 默认 dry-run：只展开回复、滚动加载与读取页面，不点目标评论的「回复」、不聚焦输入框、不输入、不提交。
- *   - 幂等：目标所在线程已有完全相同文案的回复时默认跳过（status: already）；--force 才强制再发。
- *   - 每次目标只点一次「发送」，不自动重试；未回读到同线程回复时返回 unverified，请人工核对评论区。
+ *   - 幂等：目标所在线程本人已有完全相同文案的回复时默认跳过（status: already）；--force 才强制再发。
+ *   - 每次目标只点一次「发送」，不自动重试；未回读到同线程本人新增的回复时返回 unverified，请人工核对评论区。
  *   - 不点赞、不收藏、不删评论、不发笔记；不清空输入框里已存在的草稿（遇到草稿会中止该条）。
  *   - 目标定位：commentId 精确匹配（评论 item 的 id 去掉 `comment-` 前缀）；无 commentId 时用 author + expect 片段，
  *     命中多条会返回 ambiguous 并要求改用 commentId，绝不猜一条。
@@ -49,8 +51,11 @@
  */
 
 const fs = require('fs');
+const { verifyTarget } = require('../lib/comment-target');
+const { checkIdentity, validId } = require('../lib/identity');
+const { resolveRuntime } = require('../lib/config');
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const { attachBrowser, newBackgroundPage } = require('../lib/cdp');
 
 const MAX_REPLY_LENGTH = 1000;
 const DEFAULT_PORT = 9333;
@@ -132,6 +137,7 @@ function buildUrl(opt) {
 function makeTarget(index, raw) {
   const n = index + 1;
   const commentId = String(raw.commentId || '').trim().replace(/^comment-/, '');
+  if (raw.commentId && !commentId) throw new UsageError('评论 ID 不能为空');
   const author = String(raw.author || '').trim();
   const expect = String(raw.expect || '').trim();
   if (typeof raw.text !== 'string') throw new UsageError(`第 ${n} 条缺少回复文案 text`);
@@ -182,6 +188,25 @@ function positiveInt(name, raw, fallback, min) {
   const v = Number(raw);
   if (!Number.isInteger(v) || v < min) throw new UsageError(`参数 ${name} 需为不小于 ${min} 的整数，收到：${raw}`);
   return v;
+}
+
+function resolveExpectedUserId(opt, env = process.env) {
+  const fromArg = opt.expectUserId !== undefined ? String(opt.expectUserId).trim() : '';
+  const fromEnv = env && env.XHS_EXPECT_USER_ID !== undefined ? String(env.XHS_EXPECT_USER_ID).trim() : '';
+  if (opt.expectUserId !== undefined && !validId(fromArg)) {
+    throw new UsageError('--expect-user-id 须为 24 位小红书账号 ID');
+  }
+  if (fromEnv && !validId(fromEnv)) {
+    throw new UsageError('XHS_EXPECT_USER_ID 须为 24 位小红书账号 ID');
+  }
+  if (fromArg && fromEnv && fromArg !== fromEnv) {
+    throw new UsageError('--expect-user-id 与 XHS_EXPECT_USER_ID 不一致');
+  }
+  const expectedUserId = fromArg || fromEnv;
+  if (opt.send && !expectedUserId) {
+    throw new UsageError('--send 必须配合 --expect-user-id <24位账号ID>（或环境变量 XHS_EXPECT_USER_ID）核对预览时的登录账号');
+  }
+  return expectedUserId;
 }
 
 /* ---------------- 页面内选择器与操作 ---------------- */
@@ -251,11 +276,11 @@ async function loadComments(page, noScroll) {
 
 /**
  * 定位目标评论并回读它所在线程的楼中楼。
- * 返回 { ok, matchedBy, target, isSub, existing, replyBtn, ... }；
+ * 返回 { ok, matchedBy, target, isSub, existing, replyIds, ... }；
  * 定位失败返回 { ok:false, status: 'not_found' | 'ambiguous' | 'mismatch', ... }。
  */
-async function locateTarget(page, target, replyText) {
-  return page.evaluate(({ id, author, expect, reply }) => {
+async function locateTarget(page, target, replyText, userId = '', beforeIds = null) {
+  return page.evaluate(({ id, author, expect, reply, userId, beforeIds }) => {
     const squeezeIn = s => String(s || '')
       .replace(/[\u200b-\u200d\ufeff]/g, '')
       .replace(/\u00a0/g, ' ')
@@ -263,28 +288,30 @@ async function locateTarget(page, target, replyText) {
     const norm = s => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
     const base = n => {
       const aw = n.querySelector('.author-wrapper');
-      const nameEl = aw ? (aw.querySelector('.name') || aw) : null;
+      const nameEl = aw?.querySelector('.name');
+      const link = aw?.querySelector('.author a.name');
+      const authorId = link?.pathname?.match(/^\/user\/profile\/([a-f0-9]{24})\/?$/)?.[1] || '';
       const tEl = n.querySelector('.content .note-text') || n.querySelector('.content');
       const dEl = n.querySelector('.info .date');
       return {
         id: String(n.id || '').replace(/^comment-/, ''),
-        author: norm(nameEl ? nameEl.innerText : '').replace(/\s*作者$/, '').trim(),
-        isAuthor: aw ? /作者/.test(norm(aw.innerText)) : false,
+        author: norm(nameEl?.innerText),
+        authorId,
+        isAuthor: norm(aw?.querySelector('span.tag.xhs-tag-author')?.innerText) === '作者',
         text: norm(tEl ? tEl.innerText : ''),
         date: dEl ? norm(dEl.innerText).split(' ')[0].slice(0, 40) : '',
       };
     };
-    for (const el of document.querySelectorAll('.show-more')) {
-      if (/^\s*展开/.test(el.innerText || '')) el.click();
-    }
     const all = Array.from(document.querySelectorAll('.comment-item'));
     let item = null;
     let matchedBy = '';
     if (id) {
-      item = all.find(n => String(n.id || '') === 'comment-' + id || String(n.id || '') === id) || null;
+      const matches = all.filter(n => n.id === 'comment-' + id || n.id === id);
+      if (matches.length > 1) return { ok: false, status: 'ambiguous', candidates: matches.map(base) };
+      item = matches[0];
       if (item) matchedBy = 'id';
     }
-    if (!item && author && expect) {
+    if (!id && author && expect) {
       const cands = all.filter(n => {
         const b = base(n);
         return b.author === author && squeezeIn(b.text).includes(squeezeIn(expect));
@@ -299,78 +326,62 @@ async function locateTarget(page, target, replyText) {
       if (expect && !squeezeIn(tb.text).includes(squeezeIn(expect))) return { ok: false, status: 'mismatch', reason: '命中评论的正文与 --expect/plan.expect 不符', found: tb };
     }
     const isSub = item.classList.contains('comment-item-sub');
-    const scope = item.closest('.parent-comment') || item.closest('.list-container') || item.parentElement || item;
-    const replies = Array.from(scope.querySelectorAll('.comment-item-sub')).map(base);
-    const existing = reply ? (replies.find(r => squeezeIn(r.text) === squeezeIn(reply)) || null) : null;
-    const btn = item.querySelector('.reply')
-      || Array.from(item.querySelectorAll('.interactions *, .info *')).find(e => /^\s*回复\s*$/.test(e.innerText || ''))
-      || null;
+    const scope = item.closest('.parent-comment');
+    const replies = scope ? Array.from(scope.querySelectorAll('.comment-item-sub')).map(base) : [];
+    const sameText = replies.filter(r => reply && squeezeIn(r.text) === squeezeIn(reply));
+    const own = sameText.filter(r => userId && r.authorId === userId && r.id && r.id !== tb.id);
+    const before = new Set(beforeIds || []);
+    const added = own.filter(r => !before.has(r.id));
+    const existing = beforeIds === null ? own[0] || null : added.length === 1 ? added[0] : null;
+    const uncertain = sameText.some(r => !r.authorId || !r.id);
+    const replyIds = replies.map(r => r.id).filter(Boolean);
     item.scrollIntoView({ block: 'center' });
-    let point = null;
-    if (btn) {
-      const r = btn.getBoundingClientRect();
-      if (r.width > 2 && r.height > 2) point = { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height };
-    }
-    return { ok: true, matchedBy, isSub, target: tb, existing, replyBtn: point };
-  }, { id: target.commentId || '', author: target.author || '', expect: target.expect || '', reply: replyText || '' });
+    return { ok: true, matchedBy, isSub, target: tb, existing, replyIds, uncertain, hasThread: !!scope };
+  }, { id: target.commentId || '', author: target.author || '', expect: target.expect || '', reply: replyText || '', userId, beforeIds });
 }
 
-// 读取底部评论输入框（p#content-textarea[contenteditable]）与「发送」按钮状态
+// 只允许目标评论自己的「回复」激活编辑框。普通一级评论也使用相同的输入框。
+async function activateReply(page, commentId) {
+  const clicked = await page.evaluate(cid => {
+    const inputs = Array.from(document.querySelectorAll('#content-textarea'));
+    if (inputs.some(inp => inp.innerText?.trim())) return 'draft_present';
+    if (inputs.length > 1 || inputs.includes(document.activeElement)) return 'reply_box_missing';
+    const matches = Array.from(document.querySelectorAll('.comment-item'))
+      .filter(n => n.id === 'comment-' + cid || n.id === cid);
+    if (!cid || matches.length !== 1) return 'reply_box_missing';
+    const buttons = Array.from(matches[0].querySelectorAll('.reply'))
+      .filter(btn => btn.closest('.comment-item') === matches[0]);
+    if (buttons.length !== 1 || !buttons[0].offsetParent) return 'reply_box_missing';
+    buttons[0].click();
+    return 'clicked';
+  }, commentId);
+  if (clicked !== 'clicked') return clicked;
+  try {
+    await page.waitForFunction(() => {
+      const inp = document.activeElement;
+      return inp?.matches('p#content-textarea[contenteditable="true"]') && !!inp.offsetParent;
+    }, { timeout: 2500 });
+  } catch { return 'reply_box_missing'; }
+  const state = await readComposer(page);
+  if (!state.active) return 'reply_box_missing';
+  return state.value.trim() ? 'draft_present' : 'ready';
+}
+
 async function readComposer(page) {
   return page.evaluate(() => {
-    const inp = document.querySelector('#content-textarea');
-    const btns = Array.from(document.querySelectorAll('button')).filter(b => b.offsetParent && /^\s*发送\s*$/.test(b.innerText || ''));
-    const btn = btns.find(b => /submit/.test(String(b.className || ''))) || btns[0] || null;
-    const r = btn ? btn.getBoundingClientRect() : null;
-    const cls = btn ? String(btn.className && btn.className.baseVal !== undefined ? btn.className.baseVal : btn.className) : '';
+    const inputs = document.querySelectorAll('#content-textarea');
+    const inp = inputs.length === 1 ? inputs[0] : null;
+    const buttons = Array.from(document.querySelectorAll('.right-btn-area button.submit'))
+      .filter(btn => btn.offsetParent && /^\s*发送\s*$/.test(btn.innerText || ''));
+    const btn = buttons.length === 1 ? buttons[0] : null;
+    const rect = btn?.getBoundingClientRect();
     return {
-      inputVisible: !!(inp && inp.offsetParent),
-      value: inp ? (inp.innerText || '') : null,
-      active: document.activeElement ? String(document.activeElement.id || '') : '',
-      submit: btn ? {
-        disabled: !!btn.disabled || /disabled/.test(cls),
-        cls,
-        x: r.x + r.width / 2,
-        y: r.y + r.height / 2,
-        w: r.width,
-        h: r.height,
-      } : null,
+      active: !!inp && inp === document.activeElement && !!inp.offsetParent && inp.isContentEditable,
+      value: inp?.innerText || '',
+      submit: btn && !btn.disabled && !/disabled/.test(btn.className) && rect.width && rect.height
+        ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null,
     };
   });
-}
-
-async function clickDomReply(page, commentId) {
-  return page.evaluate((cid) => {
-    const item = Array.from(document.querySelectorAll('.comment-item')).find(n => String(n.id || '') === 'comment-' + cid || String(n.id || '') === cid);
-    if (!item) return false;
-    const btn = item.querySelector('.reply')
-      || Array.from(item.querySelectorAll('.interactions *, .info *')).find(e => /^\s*回复\s*$/.test(e.innerText || ''));
-    if (!btn) return false;
-    btn.click();
-    return true;
-  }, commentId);
-}
-
-async function cancelComposer(page) {
-  await page.evaluate(() => {
-    const btn = document.querySelector('.right-btn-area button.cancel')
-      || Array.from(document.querySelectorAll('button')).find(b => b.offsetParent && /^\s*取消\s*$/.test(b.innerText || ''));
-    if (btn) btn.click();
-  }).catch(() => {});
-}
-
-async function clearComposer(page) {
-  await page.evaluate(() => {
-    const inp = document.querySelector('#content-textarea');
-    if (!inp) return;
-    inp.focus();
-    const range = document.createRange();
-    range.selectNodeContents(inp);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }).catch(() => {});
-  await page.keyboard.press('Backspace').catch(() => {});
 }
 
 async function readNoteMeta(page) {
@@ -378,10 +389,10 @@ async function readNoteMeta(page) {
     const one = s => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
     const g = sel => { const el = document.querySelector(sel); return el ? one(el.innerText) : ''; };
     return {
-      url: location.href,
+      url: location.origin + location.pathname,
       noteId: (location.pathname.match(/\/explore\/([0-9a-f]+)/) || [])[1] || '',
       title: g('#detail-title'),
-      author: g('.author-wrapper .name') || g('.username'),
+      author: g('.author-container .author-wrapper .info a.name') || g('.username'),
       commentCountShown: g('.interact-container .chat-wrapper .count') || g('.chat-wrapper .count'),
     };
   });
@@ -396,7 +407,7 @@ async function replyOne(page, target, cfg) {
   };
 
   let loc;
-  try { loc = await locateTarget(page, target, target.text); }
+  try { loc = await locateTarget(page, target, target.text, cfg.userId); }
   catch (e) { res.status = 'error'; res.reason = '定位评论失败：' + (e && e.message ? e.message : e); return res; }
 
   if (!loc.ok) {
@@ -416,8 +427,10 @@ async function replyOne(page, target, cfg) {
     text: loc.target.text.slice(0, 80),
   };
   res.matchedBy = loc.matchedBy;
-  if (loc.existing) res.existing = { id: loc.existing.id, author: loc.existing.author, date: loc.existing.date, text: loc.existing.text.slice(0, 80) };
+  if (loc.existing) res.existing = { id: loc.existing.id, authorId: loc.existing.authorId, author: loc.existing.author, date: loc.existing.date, text: loc.existing.text.slice(0, 80) };
 
+  const cannotVerify = !cfg.userId || !loc.hasThread || !loc.target.id || loc.uncertain;
+  if (cannotVerify) res.warning = '当前账号、目标线程或同文案回复身份无法核实，不能自动发送';
   // dry-run：到此为止，不点目标评论的「回复」、不碰输入框
   if (!cfg.send) {
     res.status = 'preview';
@@ -425,83 +438,63 @@ async function replyOne(page, target, cfg) {
     return res;
   }
 
-  // 幂等：同线程已有完全相同文案的回复则跳过，避免重复发送
+  // 幂等：同线程本人已有完全相同文案的回复则跳过，避免重复发送
   if (loc.existing && !cfg.force) {
     res.status = 'already';
     return res;
   }
 
-  // 1) 打开该评论的回复输入框：先真实鼠标点「回复」，没聚焦到输入框再退化为 DOM click
-  await sleep(rand(400, 700));
-  if (loc.replyBtn) await page.mouse.click(loc.replyBtn.x + rand(-6, 6), loc.replyBtn.y + rand(-4, 4)).catch(() => {});
-  await sleep(rand(500, 800));
-  let comp = await readComposer(page);
-  if (!comp.inputVisible || comp.active !== 'content-textarea') {
-    await clickDomReply(page, loc.target.id).catch(() => false);
-    await sleep(rand(500, 800));
-  }
-  comp = await page.evaluate(() => {
-    const inp = document.querySelector('#content-textarea');
-    if (inp && inp.offsetParent) inp.focus();
-    return { ok: !!(inp && inp.offsetParent), draft: inp ? (inp.innerText || '').trim() : '' };
-  });
-  if (!comp.ok) {
-    res.status = 'reply_box_missing';
-    res.reason = '未出现回复输入框（可能未登录、评论被删除或页面改版）';
-    return res;
-  }
-  if (comp.draft) {
-    res.status = 'draft_present';
-    res.draft = comp.draft.slice(0, 60);
-    res.reason = '输入框已有草稿，脚本不会清空它；请人工处理后重试';
-    await cancelComposer(page);
+  if (cannotVerify) {
+    res.status = 'unverified_target';
+    res.reason = res.warning;
     return res;
   }
 
-  // 2) 逐字输入（模拟真人节奏）；未输入成功时清空后整段 insertText 兜底
-  await sleep(rand(150, 300));
+  await checkIdentity(page, cfg.runtime, { required: true, expectedId: cfg.userId });
+  // 1) 只触发一次目标内的回复按钮，未激活时不接管通用评论输入框。
+  verifyTarget(cfg.expectedUrl, page.url());
+  const activation = await activateReply(page, loc.target.id);
+  if (activation !== 'ready') {
+    res.status = activation;
+    res.reason = activation === 'draft_present'
+      ? '输入框已有草稿，未清空或取消，请人工处理后重试'
+      : '无法确认目标评论的回复按钮唯一且已激活回复框，未输入或发送';
+    return res;
+  }
+
+  // 2) 输入后回读。焦点或内容不符时保留现场，不清空、不重新输入。
   for (const ch of Array.from(target.text)) {
     await page.keyboard.type(ch);
     await sleep(rand(45, 110));
   }
   await sleep(rand(350, 600));
-  let state = await readComposer(page);
-  if (squeeze(state.value) !== squeeze(target.text)) {
-    await clearComposer(page);
-    await sleep(rand(200, 350));
-    for (const ch of Array.from(target.text)) {
-      await page.keyboard.sendCharacter(ch);
-      await sleep(rand(25, 60));
-    }
-    await sleep(rand(350, 600));
-    state = await readComposer(page);
-  }
-  if (squeeze(state.value) !== squeeze(target.text)) {
+  verifyTarget(cfg.expectedUrl, page.url());
+  await checkIdentity(page, cfg.runtime, { required: true, expectedId: cfg.userId });
+  const state = await readComposer(page);
+  if (!state.active || squeeze(state.value) !== squeeze(target.text)) {
     res.status = 'input_mismatch';
-    res.reason = `输入框回读与文案不一致（输入框：${JSON.stringify((state.value || '').slice(0, 60))}）`;
-    await cancelComposer(page);
+    res.reason = '回复框失去焦点或回读与文案不一致，已保留输入内容，未提交';
     return res;
   }
-  if (!state.submit || state.submit.disabled || !state.submit.w) {
+  if (!state.submit) {
     res.status = 'send_disabled';
-    res.reason = '「发送」按钮仍为禁用状态，未提交';
-    await cancelComposer(page);
+    res.reason = '未找到唯一可用的发送按钮，未提交';
     return res;
   }
 
-  // 3) 只点一次「发送」；不自动重试，避免重复回复
-  await sleep(rand(250, 500));
-  await page.mouse.click(state.submit.x + rand(-5, 5), state.submit.y + rand(-3, 3)).catch(() => {});
+  // 3) 只点一次「发送」，不自动重试。
+  await page.mouse.click(state.submit.x, state.submit.y).catch(() => {});
   await sleep(600);
 
   // 4) 回读确认：同线程出现当前账号、文案完全一致的新回复
-  const verifyTarget = { commentId: loc.target.id || target.commentId, author: target.author, expect: target.expect };
+  const verifyComment = { commentId: loc.target.id || target.commentId, author: target.author, expect: target.expect };
   let verified = null;
   let verifiedVia = '';
   const poll = async (ms) => {
     const end = Date.now() + ms;
     while (Date.now() < end) {
-      const chk = await locateTarget(page, verifyTarget, target.text).catch(() => null);
+      try { verifyTarget(cfg.expectedUrl, page.url()); } catch { return null; }
+      const chk = await locateTarget(page, verifyComment, target.text, cfg.userId, loc.replyIds).catch(() => null);
       if (chk && chk.ok && chk.existing) return chk.existing;
       await sleep(500);
     }
@@ -522,13 +515,14 @@ async function replyOne(page, target, cfg) {
     res.verified = {
       id: verified.id,
       author: verified.author,
+      authorId: verified.authorId,
       isAuthor: verified.isAuthor,
       date: verified.date,
       text: verified.text.slice(0, 140),
     };
   } else {
     res.status = 'unverified';
-    res.reason = '已点击发送，但未回读到同线程回复（可能延迟、审核或未发出）；请人工核对评论区，不要直接重跑（可能重复）';
+    res.reason = '已点击发送，但未回读到同线程本人新增的回复（可能延迟、审核或未发出）；请人工核对评论区，不要直接重跑（可能重复）';
   }
   return res;
 }
@@ -547,6 +541,7 @@ const STATUS_TEXT = {
   input_mismatch: '输入内容回读不一致',
   send_disabled: '发送按钮禁用',
   unverified: '已点击发送但未回读到',
+  unverified_target: '核验信息不足，未发送',
   error: '出错',
 };
 
@@ -554,7 +549,7 @@ function printItem(r, total) {
   const c = r.comment || r.found || {};
   const who = c.author || r.author || '?';
   const label = r.status === 'preview'
-    ? (r.wouldSkip ? '预览：线程已有同文案回复，--send 时会跳过' : '预览：将回复')
+    ? (r.wouldSkip ? '预览：本人已有同文案回复，--send 时会跳过' : r.warning ? '预览：无法核验' : '预览：将回复')
     : (STATUS_TEXT[r.status] || r.status);
   console.log('');
   console.log(`[${r.index + 1}/${total}] ${who}（评论 ${c.id || r.commentId || '-'}）→ ${label}`);
@@ -562,8 +557,8 @@ function printItem(r, total) {
   if (['preview', 'already', 'sent', 'unverified'].includes(r.status)) console.log(`    回复文案：${r.text}`);
   if (r.verified) console.log(`    回读确认：${r.verified.author}${r.verified.isAuthor ? ' [作者]' : ''} · ${r.verified.date || '-'} · ${r.verified.text}`);
   if (r.existing && r.status === 'already') console.log(`    已有回复：${r.existing.author} · ${r.existing.date || '-'}`);
+  if (r.warning && !r.reason) console.log(`    提示：${r.warning}`);
   if (r.reason) console.log(`    原因：${r.reason}`);
-  if (r.draft) console.log(`    草稿片段：${r.draft}`);
   if (r.candidates && r.candidates.length) {
     console.log(`    候选（请改用 commentId 指定）：${r.candidates.map(x => `${x.author}/${x.id}`).join('；')}`);
   }
@@ -579,7 +574,7 @@ async function main() {
   }
   if (opt.help) { usage(); return; }
 
-  let targets;
+  let targets, expectedUserId;
   try {
     const port = positiveInt('--port', opt.port !== undefined ? opt.port : (process.env.XHS_PORT || DEFAULT_PORT), DEFAULT_PORT, 1);
     if (port > 65535) throw new UsageError(`--port 超出范围：${port}`);
@@ -588,6 +583,7 @@ async function main() {
     opt.verifyTimeout = positiveInt('--verify-timeout', opt.verifyTimeout, DEFAULT_VERIFY_TIMEOUT, 500);
     opt.timeout = positiveInt('--timeout', opt.timeout, DEFAULT_NAV_TIMEOUT, 5000);
     targets = loadPlan(opt);
+    expectedUserId = resolveExpectedUserId(opt);
   } catch (e) {
     if (e instanceof UsageError) { console.error('reply-comments: ' + e.message); process.exit(2); }
     throw e;
@@ -600,28 +596,39 @@ async function main() {
 
   let browser;
   try {
-    browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${opt.port}`, defaultViewport: { width: 1440, height: 1000 } });
+    browser = await attachBrowser({ port: opt.port, profile: opt.profile, defaultViewport: { width: 1440, height: 1000 } });
   } catch (e) {
-    console.error(`reply-comments: 连不上 CDP 端口 ${opt.port}。先运行 ./scripts/start-chrome.sh 启动独立 Chrome。`);
+    console.error(`reply-comments: 连不上 CDP 端口 ${opt.port}。${e.message}`);
     process.exit(1);
   }
 
-  const page = await browser.newPage();
+  let page;
   let out;
   try {
+    page = opt.send ? await browser.newPage() : await newBackgroundPage(browser);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: opt.timeout });
     await sleep(3500);
     const finalUrl = page.url();
     if (/\/(login|website-login)|captcha/i.test(finalUrl)) {
-      throw new Error(`需要登录或触发验证（当前地址：${finalUrl}）。先在独立 Chrome 里登录小红书。`);
+      throw new Error(`需要登录或触发验证。先在独立 Chrome 里登录小红书。`);
     }
+    const expectedId = verifyTarget(url, finalUrl);
+    const runtime = resolveRuntime(opt);
+    const identity = await checkIdentity(page, runtime, {
+      required: !!opt.send || !!expectedUserId,
+      expectedId: expectedUserId,
+    });
     try {
       await page.waitForSelector('.note-scroller, .comment-item, #detail-title', { timeout: 20000 });
     } catch (_) { /* 交给后面定位判空 */ }
 
     await loadComments(page, !!opt.noScroll);
     const note = await readNoteMeta(page);
+    const expectedUrl = 'https://www.xiaohongshu.com/explore/' + expectedId;
+    note.noteId = verifyTarget(expectedUrl, note.url);
     const cfg = {
+      runtime,
+      userId: identity.userId,
       send: !!opt.send,
       force: !!opt.force,
       reloadVerify: opt.noReloadVerify ? false : true,
@@ -630,6 +637,7 @@ async function main() {
     };
 
     if (!opt.json) {
+      console.log(`当前账号：${identity.nickname || '-'} [${identity.userId || '无法识别'}]`);
       console.log(`笔记：${note.title || '(无标题)'} [${note.noteId || '-'}] · 作者 ${note.author || '-'}`);
       console.log(cfg.send ? '模式：--send（会真正发送回复）' : '模式：dry-run（不点击「回复」、不输入、不发送）');
     }
@@ -640,7 +648,8 @@ async function main() {
       if (i > 0) await sleep(opt.gap + rand(0, opt.gap));
       let r;
       try {
-        r = await replyOne(page, t, cfg);
+        verifyTarget(expectedUrl, page.url());
+        r = await replyOne(page, t, { ...cfg, expectedUrl });
       } catch (e) {
         r = { index: t.index, commentId: t.commentId || '', author: t.author || '', text: t.text, status: 'error', reason: String(e && e.message ? e.message : e) };
       }
@@ -668,9 +677,9 @@ async function main() {
       else if (r.status === 'preview') stats.previewed++;
       else stats.failed++;
     }
-    out = { ok: stats.failed === 0, dryRun: !opt.send, note, results, stats };
+    out = { ok: stats.failed === 0, dryRun: !opt.send, identity, note, results, stats };
   } finally {
-    await page.close().catch(() => {});
+    await page?.close().catch(() => {});
     try { await browser.disconnect(); } catch (_) {}
   }
 
@@ -683,13 +692,16 @@ async function main() {
   } else {
     console.log('');
     console.log(`完成：发送 ${out.stats.sent} · 已有跳过 ${out.stats.already} · 预览 ${out.stats.previewed} · 失败 ${out.stats.failed}`);
-    if (out.dryRun) console.log('未发送任何内容；确认无误后加 --send。');
+    if (out.dryRun) {
+      console.log('未发送任何内容。');
+      if (identity.userId) console.log(`发送时请传 --send --expect-user-id ${identity.userId}`);
+    }
     if (opt.out) console.log(`JSON 已写入：${opt.out}`);
   }
   if (!out.ok) process.exitCode = 4;
 }
 
-module.exports = { parseArgs, loadPlan, buildUrl, oneLine, squeeze, UsageError };
+module.exports = { locateTarget, activateReply, parseArgs, loadPlan, buildUrl, oneLine, squeeze, resolveExpectedUserId, UsageError };
 
 if (require.main === module) {
   main().catch(err => {

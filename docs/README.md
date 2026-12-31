@@ -1,5 +1,9 @@
 # 文档导航
 
+2.0.0 · [本地看板](dashboard.md) · [账号核验](identity.md) · [发布质检](quality.md) · [版本队列与素材库](queue.md) · [账号隔离、监测与归档](operations.md) · [发布核验](verify-publish.md) · [日报周报](report.md) · [追踪和待办](tracking.md)
+
+其他使用说明 · [复盘](stats.md) · [搜索和洞察](insights.md) · [通知与评论](notifications.md) · [视频、定时与设置](publish-upgrade.md)
+
 本目录保存使用说明、架构说明与环境验证记录。README 提供项目概览与快速开始；这里按用途组织详细资料。
 
 ## 使用者

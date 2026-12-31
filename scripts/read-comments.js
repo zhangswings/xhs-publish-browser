@@ -13,18 +13,24 @@
  *   --note-id <id>     笔记 id（可选，配合 --url 省略时使用）
  *   --xsec-token <t>   可选，xsec_token
  *   --out <file>       把结构化结果写到文件（JSON）
- *   --limit <n>        最多抓多少条主评论（默认 200）
+ *   --limit <n>        最多抓多少条主评论（1–1000，默认 200）
  *   --no-replies       不展开楼中楼
  *   --no-scroll        不自动滚动加载更多
  *   --shot <file>      抓取后截图
  *   --port <n>         CDP 端口（默认 XHS_PORT 或 9333）
- *   --json             直接把 JSON 打到 stdout（不加此参数打可读摘要）
+ *   --profile <dir>   独立 Chrome 登录目录（默认 XHS_PROFILE 或内置目录）
+ *   --to-todos        同步主评论至当前账号本地待办，不发送内容
+ *   --json             输出含 insights 的 JSON（不加此参数打可读摘要）
  *
  * 约束：只读；不点赞、不回复、不发布。已有独立 Chrome（scripts/start-chrome.sh）并登录更稳妥。
  */
 
 const fs = require('fs');
-const puppeteer = require('puppeteer-core');
+const { verifyTarget } = require('../lib/comment-target');
+const { insights } = require('../lib/comment-insights');
+const { resolveRuntime } = require('../lib/config');
+const { checkIdentity } = require('../lib/identity');
+const { attachBrowser, newBackgroundPage } = require('../lib/cdp');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -34,6 +40,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--no-replies') { opt.noReplies = true; continue; }
     if (a === '--no-scroll') { opt.noScroll = true; continue; }
+    if (a === '--to-todos') { opt.toTodos = true; continue; }
     if (a === '--json') { opt.json = true; continue; }
     if (a === '-h' || a === '--help') { opt.help = true; continue; }
     if (a.startsWith('--')) {
@@ -54,7 +61,11 @@ const OPT = parseArgs(process.argv.slice(2));
 if (OPT.help) { usage(); process.exit(0); }
 
 const PORT = Number(OPT.port || process.env.XHS_PORT || 9333);
-const LIMIT = Number(OPT.limit || 200);
+const LIMIT = Number(OPT.limit ?? 200);
+if (!Number.isInteger(LIMIT) || LIMIT < 1 || LIMIT > 1000) {
+  console.error('--limit 应为 1–1000 的整数');
+  process.exit(2);
+}
 
 function norm(t) {
   return String(t || '').replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
@@ -78,23 +89,27 @@ function buildUrl() {
 
   let browser;
   try {
-    browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${PORT}`, defaultViewport: { width: 1440, height: 1000 } });
+    browser = await attachBrowser({ port: PORT, profile: OPT.profile, defaultViewport: { width: 1440, height: 1000 } });
   } catch (e) {
-    console.error(`连不上 CDP 端口 ${PORT}。先运行 ./scripts/start-chrome.sh 启动独立 Chrome。`);
+    console.error(`连不上 CDP 端口 ${PORT}。${e.message}`);
     process.exit(1);
   }
 
-  const page = await browser.newPage();
+  let page;
   let result;
   try {
+    page = await newBackgroundPage(browser);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await sleep(3500);
 
     const finalUrl = page.url();
     if (/\/(login|website-login)|captcha/i.test(finalUrl)) {
-      throw new Error(`需要登录或触发验证（当前地址：${finalUrl}）。先在独立 Chrome 里登录小红书。`);
+      throw new Error(`需要登录或触发验证。先在独立 Chrome 里登录小红书。`);
     }
 
+    const expectedId = verifyTarget(url, finalUrl);
+    const runtime = resolveRuntime(OPT);
+    const identity = await checkIdentity(page, runtime, { required: !!OPT.toTodos });
     try {
       await page.waitForSelector('.note-scroller, .comment-item, #detail-title', { timeout: 20000 });
     } catch (_) { /* 交给后面判空 */ }
@@ -185,14 +200,14 @@ function buildUrl() {
       };
       const mapItem = n => {
         const aw = n.querySelector('.author-wrapper');
-        const name = aw ? one((aw.querySelector('.name') || aw).innerText) : '';
-        const isAuthor = aw ? /作者/.test(norm(aw.innerText)) : false;
+        const name = aw ? g(aw, '.name') : '';
+        const isAuthor = !!aw && g(aw, 'span.tag.xhs-tag-author') === '作者';
         const likeEl = n.querySelector('.interactions .like .count, .like-wrapper .count, .like .count');
         let likes = likeEl ? one(likeEl.innerText) : '';
         if (likes === '赞' || likes === '') likes = '0';
         const id = n.id ? n.id.replace(/^comment-/, '') : '';
         return Object.assign({
-          id, author: name.replace(/\s*作者$/, '').trim(), isAuthor,
+          id, author: name, isAuthor,
           text: g(n, '.content .note-text') || g(n, '.content'),
           likes,
         }, parseDate(n));
@@ -215,11 +230,11 @@ function buildUrl() {
       }
 
       const meta = {
-        url: location.href,
+        url: location.origin + location.pathname,
         noteId: (location.pathname.match(/\/explore\/([0-9a-f]+)/) || [])[1] || '',
         title: one((document.querySelector('#detail-title') || {}).innerText || ''),
         desc: norm((document.querySelector('#detail-desc') || {}).innerText || ''),
-        author: one((document.querySelector('.author-wrapper .name') || document.querySelector('.username') || {}).innerText || ''),
+        author: one((document.querySelector('.author-container .author-wrapper .info a.name') || document.querySelector('.username') || {}).innerText || ''),
         publishTime: g(document, '.bottom-container .date') || g(document, '.date'),
         liked: g(document, '.interact-container .like-wrapper .count') || g(document, '.like-wrapper .count'),
         collected: g(document, '.interact-container .collect-wrapper .count') || g(document, '.collect-wrapper .count'),
@@ -228,6 +243,8 @@ function buildUrl() {
       return { meta, threads };
     });
 
+    result.identity = identity;
+    result.meta.noteId = verifyTarget("https://www.xiaohongshu.com/explore/" + expectedId, result.meta.url);
     result.threads = result.threads.slice(0, LIMIT);
     result.stats = {
       threads: result.threads.length,
@@ -236,9 +253,14 @@ function buildUrl() {
       scrolled,
     };
 
+    result.insights = insights(result.threads);
+    if (OPT.toTodos && result.threads.length) {
+      await checkIdentity(page, runtime, { required: true, expectedId: identity.userId });
+      result.todos = require('../lib/tracking').importComments(runtime.stateDir, result);
+    }
     if (OPT.shot) await page.screenshot({ path: OPT.shot }).catch(() => {});
   } finally {
-    await page.close().catch(() => {});
+    await page?.close().catch(() => {});
     try { await browser.disconnect(); } catch (_) {}
   }
 
@@ -255,6 +277,9 @@ function buildUrl() {
     console.log(`作者：${m.author || '-'}  发布时间：${m.publishTime || '-'}`);
     console.log(`互动：赞 ${m.liked || '-'} · 藏 ${m.collected || '-'} · 评论 ${m.commentCountShown || '-'}`);
     console.log(`抓取：主评论 ${result.stats.threads} 条，楼中楼 ${result.stats.replies} 条（共 ${result.stats.total} 条）`);
+    const summary = result.insights;
+    console.log(`样本洞察：疑问主评论 ${summary.questionThreads} 条，其中 ${summary.questionsWithoutObservedAuthorReply} 条在线程中未见作者回复`);
+    if (summary.recurringTerms.length) console.log('重复出现的词：' + summary.recurringTerms.map(t => t.word + '（' + t.comments + ' 条）').join('、'));
     if (m.desc) console.log(`正文：${m.desc.replace(/\n+/g, ' ').slice(0, 120)}${m.desc.length > 120 ? '…' : ''}`);
     console.log('');
     result.threads.forEach((t, i) => {
